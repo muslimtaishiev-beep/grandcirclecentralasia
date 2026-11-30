@@ -32,9 +32,104 @@ export async function shrinkImage(dataUrl: string, type = "image/png"): Promise<
   } catch { return dataUrl; }
 }
 
+/**
+ * Картинки Word в формате EMF/WMF (векторные, из Windows) браузер не
+ * показывает. Рисуем их в SVG (rtf.js) и переводим в PNG — иначе при
+ * сохранении они бы пропали из файла.
+ */
+/**
+ * Самая крупная растровая картинка внутри EMF (так Word хранит вставленные
+ * фото и сканы): записи STRETCHDIBITS / SETDIBITSTODEVICE / (STRETCH)BITBLT.
+ * Возвращает готовый файл картинки (BMP, JPEG или PNG) или null.
+ */
+export function emfBitmap(bytes: Uint8Array): Blob | null {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // Где в записи лежат смещения BITMAPINFO и пикселей.
+  const at: Record<number, number> = { 81: 48, 80: 48, 76: 84, 77: 84 };
+  let best: { rec: number; bmi: number; cbBmi: number; bits: number; cbBits: number } | null = null;
+  for (let off = 0; off + 8 <= bytes.length;) {
+    const type = dv.getUint32(off, true); const size = dv.getUint32(off + 4, true);
+    if (size < 8 || off + size > bytes.length) break;
+    const o = at[type];
+    if (o !== undefined && off + o + 16 <= bytes.length) {
+      const bmi = dv.getUint32(off + o, true), cbBmi = dv.getUint32(off + o + 4, true), bits = dv.getUint32(off + o + 8, true), cbBits = dv.getUint32(off + o + 12, true);
+      if (cbBmi >= 40 && cbBits > 0 && bmi + cbBmi <= size && bits + cbBits <= size && (!best || cbBits > best.cbBits)) best = { rec: off, bmi, cbBmi, bits, cbBits };
+    }
+    if (type === 14) break; // EMR_EOF
+    off += size;
+  }
+  if (!best) return null;
+  const info = bytes.subarray(best.rec + best.bmi, best.rec + best.bmi + best.cbBmi);
+  const pixels = bytes.subarray(best.rec + best.bits, best.rec + best.bits + best.cbBits);
+  const compression = new DataView(info.buffer, info.byteOffset, info.byteLength).getUint32(16, true);
+  // BI_JPEG / BI_PNG — внутри уже готовый файл.
+  if (compression === 4) return new Blob([pixels.slice()], { type: "image/jpeg" });
+  if (compression === 5) return new Blob([pixels.slice()], { type: "image/png" });
+  const head = new Uint8Array(14); const h = new DataView(head.buffer);
+  h.setUint8(0, 0x42); h.setUint8(1, 0x4d);
+  h.setUint32(2, 14 + info.length + pixels.length, true);
+  h.setUint32(10, 14 + info.length, true);
+  return new Blob([head, info.slice(), pixels.slice()], { type: "image/bmp" });
+}
+
+async function blobToPng(blob: Blob): Promise<string | null> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await loadImage(url);
+    const k = Math.min(1, MAX_IMG / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g = c.getContext("2d")!; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    return c.width * c.height > 400 * 400 ? c.toDataURL("image/jpeg", 0.88) : c.toDataURL("image/png");
+  } catch { return null; } finally { URL.revokeObjectURL(url); }
+}
+
+export async function metafileToPng(b64: string, type: string): Promise<string | null> {
+  try {
+    const bin = atob(b64); const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const dv = new DataView(bytes.buffer);
+    let w = 0, h = 0, svg: SVGElement;
+    if (/emf/i.test(type)) {
+      // Внутри растровая картинка (фото, скан) — берём её как есть.
+      const raster = emfBitmap(bytes);
+      if (raster) { const png = await blobToPng(raster); if (png) return png; }
+      // Заголовок EMF: рамка картинки в пикселях устройства (rclBounds).
+      w = dv.getInt32(16, true) - dv.getInt32(8, true); h = dv.getInt32(20, true) - dv.getInt32(12, true);
+      if (w <= 0 || h <= 0) return null;
+      const mod: any = await import("rtf.js/dist/EMFJS.bundle.js");
+      const EMFJS = mod.default || mod; EMFJS.loggingEnabled?.(false);
+      svg = new EMFJS.Renderer(bytes.buffer).render({ width: `${w}px`, height: `${h}px`, wExt: w, hExt: h, xExt: w, yExt: h, mapMode: 8 });
+    } else {
+      // WMF с заголовком «placeable»: размер в логических единицах и дюйм.
+      const placeable = dv.getUint32(0, true) === 0x9ac6cdd7;
+      if (!placeable) return null;
+      const inch = dv.getUint16(14, true) || 1440;
+      const lw = dv.getInt16(10, true) - dv.getInt16(6, true); const lh = dv.getInt16(12, true) - dv.getInt16(8, true);
+      w = Math.round((lw / inch) * 96); h = Math.round((lh / inch) * 96);
+      if (w <= 0 || h <= 0) return null;
+      const mod: any = await import("rtf.js/dist/WMFJS.bundle.js");
+      const WMFJS = mod.default || mod; WMFJS.loggingEnabled?.(false);
+      svg = new WMFJS.Renderer(bytes.buffer).render({ width: `${w}px`, height: `${h}px`, xExt: lw, yExt: lh, mapMode: 8 });
+    }
+    svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" }));
+    try {
+      const img = await loadImage(url);
+      const k = Math.min(1, MAX_IMG / Math.max(w, h));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+      const g = c.getContext("2d")!; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      return shrinkImage(c.toDataURL("image/png"), "image/png");
+    } finally { URL.revokeObjectURL(url); }
+  } catch (e) { console.warn("[docx] картинка EMF/WMF не перевелась", e); return null; }
+}
+
 const ALIGN: Record<string, string> = { center: "center", right: "right", both: "justify", justify: "justify" };
 
-export async function docxToHtml(buf: ArrayBuffer): Promise<string> {
+export async function docxToHtml(buf: ArrayBuffer): Promise<{ html: string; lostImages: number }> {
   const mod: any = await import("mammoth");
   const mammoth = mod.default || mod;
   // Выравнивание абзаца mammoth не переносит — помечаем классом и ставим стиль сами.
@@ -48,15 +143,17 @@ export async function docxToHtml(buf: ArrayBuffer): Promise<string> {
     convertImage: mammoth.images.imgElement(async (image: any) => {
       const b64 = await image.readAsBase64String();
       const type = String(image.contentType || "image/png");
-      // Форматы, которые браузер не покажет (emf/wmf), пропускаем.
-      if (!/^image\/(png|jpe?g|gif|bmp|webp)$/.test(type)) return { src: "" };
-      return { src: await shrinkImage(`data:${type};base64,${b64}`, type) };
+      if (/^image\/(png|jpe?g|gif|bmp|webp)$/.test(type)) return { src: await shrinkImage(`data:${type};base64,${b64}`, type) };
+      if (/(x-)?(emf|wmf)$/i.test(type)) { const png = await metafileToPng(b64, type); if (png) return { src: png }; }
+      // Совсем незнакомый формат — помечаем: файл с такой картинкой править нельзя без потерь.
+      return { src: "", alt: `__lost__${type}` };
     }),
   });
   const doc = new DOMParser().parseFromString(`<body>${r.value}</body>`, "text/html");
   doc.querySelectorAll("p[class^='al-']").forEach(p => { const a = p.className.slice(3); p.removeAttribute("class"); (p as HTMLElement).style.textAlign = a; });
+  const lost = doc.querySelectorAll("img[src='']").length;
   doc.querySelectorAll("img[src='']").forEach(i => i.remove());
-  return doc.body.innerHTML || "<p></p>";
+  return { html: doc.body.innerHTML || "<p></p>", lostImages: lost };
 }
 
 export const textToHtml = (text: string) =>

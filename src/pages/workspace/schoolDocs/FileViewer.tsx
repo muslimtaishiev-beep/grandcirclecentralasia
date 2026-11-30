@@ -35,6 +35,8 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
   const [lost, setLost] = useState<Set<string>>(new Set());
   const [panel, setPanel] = useState(false);
   const [modal, setModal] = useState<null | "share" | "versions">(null);
+  // Картинки, которые браузер не смог показать: править такой файл — значит потерять их.
+  const [lostImages, setLostImages] = useState(0);
 
   const ext = d ? extOf(d.file.name) : "";
   const canEditKind = d?.kind === "doc";
@@ -47,7 +49,11 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
       if (!reloadContent || o.kind !== "doc") return o;
       let value: JSONContent | string;
       if (o.body) value = await (await fetch(o.body.url)).json();
-      else if (extOf(o.file.name) === "docx") { const { docxToHtml } = await import("../../../components/editor/docxIO"); value = await docxToHtml(await (await fetch(o.url)).arrayBuffer()); }
+      else if (extOf(o.file.name) === "docx") {
+        const { docxToHtml } = await import("../../../components/editor/docxIO");
+        const r = await docxToHtml(await (await fetch(o.url)).arrayBuffer());
+        value = r.html; setLostImages(r.lostImages);
+      }
       else { const { textToHtml } = await import("../../../components/editor/docxIO"); value = textToHtml(await (await fetch(o.url)).text()); }
       setContent({ key: `${o.body?.rev || 0}-${o.file.editedAt || o.file.at}`, value });
       return o;
@@ -116,13 +122,14 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
 
   const startEdit = useCallback(async () => {
     if (!d) return;
+    if (lostImages && !(await confirmDialog({ title: "В файле есть картинки, которые сайт не показывает", message: `${lostImages} шт. После правки на сайте их не будет в файле (прежняя версия сохранится в истории). Продолжить?`, confirmLabel: "Всё равно править" }))) return;
     const s = newSession();
     try {
       await api.lease(d.file.id, s);
       sess.current = s; rev.current = d.body?.rev || 0; lastVersion.current = Date.now();
       setMode("edit"); setStatus("");
     } catch (e: any) { toast.error(e.message); void load(false); }
-  }, [api, d, load]);
+  }, [api, d, load, lostImages]);
 
   const finish = useCallback(async () => {
     if (timer.current) clearTimeout(timer.current);
