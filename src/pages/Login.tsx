@@ -5,7 +5,8 @@ import {
   GoogleAuthProvider, 
   signInWithPopup, 
   sendPasswordResetEmail,
-  confirmPasswordReset
+  confirmPasswordReset,
+  verifyPasswordResetCode
 } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 import { motion } from 'framer-motion';
@@ -185,12 +186,20 @@ const Login: React.FC<LoginProps> = ({ lang = "ru" }) => {
     setConfirmSuccess(false);
 
     try {
+      // Почту узнаём до сохранения: после него код уже израсходован.
+      const resetFor = await verifyPasswordResetCode(auth, oobCode);
       await confirmPasswordReset(auth, oobCode, newPassword);
       setConfirmSuccess(true);
-      setTimeout(() => {
+      // Сразу входим новым паролем и открываем кабинет — без повторного ввода.
+      try {
+        const cred = await signInWithEmailAndPassword(auth, resetFor, newPassword);
         setIsConfirmModalOpen(false);
-        navigate('/login');
-      }, 2500);
+        await redirectUserByRole(cred.user);
+      } catch {
+        // Не вошли (например, аккаунт отключён) — форма входа с подставленной почтой.
+        setEmail(resetFor);
+        setTimeout(() => { setIsConfirmModalOpen(false); navigate('/login'); }, 1500);
+      }
     } catch (err: any) {
       if (err.code === 'auth/invalid-action-code' || err.code === 'auth/expired-action-code') {
         setConfirmError(lang === 'ru' ? 'Ссылка устарела или уже была использована. Откройте ссылку из письма ещё раз или нажмите «Забыли пароль?».' : 'Reset code is invalid or expired. Please request a new link.');
@@ -434,8 +443,8 @@ const Login: React.FC<LoginProps> = ({ lang = "ru" }) => {
                 </div>
                 <p className="text-xs text-emerald-700">
                   {lang === 'ru' 
-                    ? 'Ваш новый пароль сохранен. Сейчас вы будете перенаправлены на форму входа.'
-                    : 'Your new password is saved. Redirecting to login...'}
+                    ? 'Ваш новый пароль сохранён. Открываем ваш кабинет…'
+                    : 'Your new password is saved. Opening your workspace…'}
                 </p>
               </div>
             ) : (
