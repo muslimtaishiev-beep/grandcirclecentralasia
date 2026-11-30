@@ -3,7 +3,7 @@ import { Workbook, type WorkbookInstance } from "@fortune-sheet/react";
 import "@fortune-sheet/react/dist/index.css";
 import { MessageSquare, PenLine, ThumbsUp } from "lucide-react";
 import { COMMENT_TYPES, colName, type CommentAnchor, type CommentType, type DocComment } from "../../shared/docComments";
-import type { FsSheet } from "./sheetIO";
+import { normalizeSheets, type FsSheet } from "./sheetIO";
 
 type CellAnchor = Extract<CommentAnchor, { kind: "cell" }>;
 
@@ -27,11 +27,11 @@ export default function SheetEditor({ initial, editable, onChange, comments, act
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const changed = useRef(onChange); changed.current = onChange;
-  const first = useRef(true);
+  const lastSig = useRef("");
   // Последнее состояние таблицы: при переходе «просмотр ↔ правка» таблица
   // пересоздаётся (FortuneSheet не меняет режим на лету) — с этими данными.
-  const latest = useRef<FsSheet[]>(initial);
-  useEffect(() => { first.current = true; }, [editable]);
+  const latest = useRef<FsSheet[]>(normalizeSheets(initial));
+  if (!lastSig.current) lastSig.current = JSON.stringify(latest.current);
 
   // Где комментарии: «лист|строка|столбец» → тип.
   const marks = useMemo(() => {
@@ -105,7 +105,15 @@ export default function SheetEditor({ initial, editable, onChange, comments, act
       <div className="relative min-h-0 flex-1 bg-white"><div className="absolute inset-0">
         <Workbook key={editable ? "edit" : "view"} ref={wb} data={latest.current as any} lang="ru" allowEdit={editable} showToolbar={editable} showFormulaBar={editable}
           hooks={hooks as any}
-          onChange={(data: any) => { latest.current = data as FsSheet[]; if (first.current) { first.current = false; return; } changed.current?.(data as FsSheet[]); }} />
+          onChange={(data: any) => {
+            const clean = normalizeSheets(data as FsSheet[]);
+            // Отдаём наверх только настоящие изменения (не первую отрисовку и не выбор ячейки).
+            const sig = JSON.stringify(clean);
+            latest.current = clean;
+            if (sig === lastSig.current) return;
+            lastSig.current = sig;
+            changed.current?.(clean);
+          }} />
       </div></div>
     </div>
   );

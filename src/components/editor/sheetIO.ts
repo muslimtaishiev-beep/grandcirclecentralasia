@@ -163,6 +163,21 @@ export function cellsOf(s: FsSheet): { r: number; c: number; v: FsCell }[] {
   return (s.celldata || []).filter(x => x.v).map(x => ({ r: x.r, c: x.c, v: x.v! }));
 }
 
+/**
+ * Листы в одном виде — ячейки списком (celldata), без матрицы data.
+ * FortuneSheet после правки отдаёт матрицу и пустой список, а при создании
+ * читает список: без приведения таблица открылась бы пустой. Заодно
+ * черновик становится в разы меньше.
+ */
+export function normalizeSheets(sheets: FsSheet[]): FsSheet[] {
+  return sheets.map(s => {
+    const { data: _drop, ...rest } = s as FsSheet & Record<string, unknown>;
+    const keep: FsSheet = { name: s.name, id: s.id, order: s.order, status: s.status, config: s.config, frozen: s.frozen, row: s.row, column: s.column, celldata: cellsOf(s) };
+    void rest;
+    return JSON.parse(JSON.stringify(keep));
+  });
+}
+
 export async function sheetsToXlsx(sheets: FsSheet[]): Promise<Blob> {
   const mod: any = await import("exceljs");
   const ExcelJS = mod.default || mod;
