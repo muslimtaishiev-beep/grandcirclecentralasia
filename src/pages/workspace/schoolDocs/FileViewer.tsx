@@ -7,8 +7,12 @@ import type { CommentAnchor, CommentType, DocComment } from "../../../shared/doc
 import { extOf, fmtSize } from "../../../shared/schoolDocs";
 import CommentsPanel from "../../../components/editor/CommentsPanel";
 import { putFile, type DocsApi, type OpenFile } from "./docsApi";
+import type { FsSheet } from "../../../components/editor/sheetIO";
 
 const RichEditor = lazy(() => import("../../../components/editor/RichEditor"));
+const SheetEditor = lazy(() => import("../../../components/editor/SheetEditor"));
+/** Содержимое редактора: документ (TipTap) или листы таблицы. */
+type Body = JSONContent | FsSheet[];
 
 /**
  * Файл на весь экран: документ, справа комментарии, внизу справа —
@@ -26,7 +30,7 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
   api: DocsApi; fileId: string; focusComment?: string | null; startEditing?: boolean; onClose: () => void; onChanged?: () => void;
 }) {
   const [d, setD] = useState<OpenFile | null>(null);
-  const [content, setContent] = useState<{ key: string; value: JSONContent | string } | null>(null);
+  const [content, setContent] = useState<{ key: string; value: JSONContent | string | FsSheet[] } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [mode, setMode] = useState<"view" | "edit">("view");
   const [status, setStatus] = useState<Status>("");
@@ -39,16 +43,20 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
   const [lostImages, setLostImages] = useState(0);
 
   const ext = d ? extOf(d.file.name) : "";
-  const canEditKind = d?.kind === "doc";
+  const canEditKind = d?.kind === "doc" || d?.kind === "sheet";
 
   // ── Загрузка ─────────────────────────────────────────────────────────
   const load = useCallback(async (reloadContent = true) => {
     try {
       const o = await api.open(fileId);
       setD(o); setComments(o.comments);
-      if (!reloadContent || o.kind !== "doc") return o;
-      let value: JSONContent | string;
+      if (!reloadContent || !o.kind) return o;
+      let value: JSONContent | string | FsSheet[];
       if (o.body) value = await (await fetch(o.body.url)).json();
+      else if (o.kind === "sheet") {
+        const io = await import("../../../components/editor/sheetIO");
+        value = extOf(o.file.name) === "csv" ? io.csvToSheets(await (await fetch(o.url)).text()) : await io.xlsxToSheets(await (await fetch(o.url)).arrayBuffer());
+      }
       else if (extOf(o.file.name) === "docx") {
         const { docxToHtml } = await import("../../../components/editor/docxIO");
         const r = await docxToHtml(await (await fetch(o.url)).arrayBuffer());
@@ -64,7 +72,7 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
   // ── Правка ───────────────────────────────────────────────────────────
   const sess = useRef("");
   const rev = useRef(0);
-  const latest = useRef<JSONContent | null>(null);
+  const latest = useRef<Body | null>(null);
   const dirty = useRef(false);
   const versionDirty = useRef(false);
   const lastVersion = useRef(0);
@@ -94,8 +102,14 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
         }
         if (versionDirty.current && (withVersion || Date.now() - lastVersion.current > VERSION_EVERY)) {
           versionDirty.current = false;
-          const io = await import("../../../components/editor/docxIO");
-          const blob = ext === "txt" ? new Blob([io.docToText(json)], { type: "text/plain" }) : await io.docToDocx(json);
+          let blob: Blob;
+          if (Array.isArray(json)) {
+            const io = await import("../../../components/editor/sheetIO");
+            blob = ext === "csv" ? new Blob([io.sheetsToCsv(json)], { type: "text/csv" }) : await io.sheetsToXlsx(json);
+          } else {
+            const io = await import("../../../components/editor/docxIO");
+            blob = ext === "txt" ? new Blob([io.docToText(json)], { type: "text/plain" }) : await io.docToDocx(json);
+          }
           const u = await api.versionUrl(d.file.id, sess.current, blob.size);
           await putFile(u.url, blob, u.contentType);
           await api.versionCommit(d.file.id, sess.current, u.path);
@@ -113,7 +127,7 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
     return chain.current;
   }, [api, d, ext, dropEditing]);
 
-  const onChange = useCallback((json: JSONContent) => {
+  const onChange = useCallback((json: Body) => {
     if (!sess.current) return;
     latest.current = json; dirty.current = true; versionDirty.current = true; setStatus("saving");
     if (timer.current) clearTimeout(timer.current);
@@ -194,11 +208,21 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
   const openCount = comments.filter(c => !c.resolved).length;
 
   const body = (() => {
+    if (d.kind === "sheet") {
+      if (!content || !Array.isArray(content.value)) return <div className="flex flex-1 items-center justify-center py-20"><Spinner /></div>;
+      return (
+        <Suspense fallback={<div className="flex flex-1 items-center justify-center py-20"><Spinner /></div>}>
+          <SheetEditor key={content.key} initial={content.value} editable={mode === "edit"} onChange={onChange}
+            comments={marked} active={active} onActivate={id => { setActive(id); if (id) setPanel(true); }}
+            onComment={d.rights.comment ? (a, t, x) => addComment(a, t, x) : undefined} />
+        </Suspense>
+      );
+    }
     if (d.kind === "doc") {
       if (!content) return <div className="flex flex-1 items-center justify-center py-20"><Spinner /></div>;
       return (
         <Suspense fallback={<div className="flex flex-1 items-center justify-center py-20"><Spinner /></div>}>
-          <RichEditor key={content.key} initial={content.value} editable={mode === "edit"} onChange={onChange}
+          <RichEditor key={content.key} initial={content.value as JSONContent | string} editable={mode === "edit"} onChange={onChange}
             comments={marked} active={active} onActivate={id => { setActive(id); if (id) setPanel(true); }} onLost={setLost}
             onComment={d.rights.comment ? (a, t, x) => addComment(a, t, x) : undefined} />
         </Suspense>
@@ -236,11 +260,11 @@ export default function FileViewer({ api, fileId, focusComment, startEditing, on
       </>
     }>
       <div className="flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1 overflow-y-auto bg-[var(--bg-app)]">{body}</div>
+        <div className={`min-w-0 flex-1 bg-[var(--bg-app)] ${d.kind === "sheet" ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>{body}</div>
         <aside className={`${panel ? "fixed inset-x-0 bottom-0 z-40 h-[65vh] rounded-t-2xl shadow-2xl" : "hidden"} border-l border-[var(--border-color)] bg-[var(--bg-surface)] lg:static lg:block lg:h-auto lg:w-[340px] lg:rounded-none lg:shadow-none`}>
           {panel && <button type="button" onClick={() => setPanel(false)} aria-label="Скрыть" className="absolute right-2 top-2 rounded-lg p-1 text-[var(--text-muted)] lg:hidden"><X className="h-4 w-4" /></button>}
           <CommentsPanel comments={comments} active={active} onActivate={setActive} meUid={d.me.uid} canModerate={d.rights.share} canComment={d.rights.comment} lost={lost}
-            hint={d.kind === "doc" ? undefined : "Комментарии ко всему файлу"}
+            hint={d.kind === "doc" ? undefined : d.kind === "sheet" ? "Выберите ячейку, чтобы оставить комментарий" : "Комментарии ко всему файлу"}
             onFileComment={(t, x) => addComment(null, t, x)}
             onReply={async (id, text) => { try { swap((await api.reply(id, text)).comment); return true; } catch (e: any) { toast.error(e.message); return false; } }}
             onResolve={async (id, r) => { try { swap((await api.resolve(id, r)).comment); } catch (e: any) { toast.error(e.message); } }}
