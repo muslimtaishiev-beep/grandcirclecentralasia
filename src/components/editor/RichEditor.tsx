@@ -67,8 +67,12 @@ export default function RichEditor(p: RichEditorProps) {
   const [mode, setMode] = useState<CommentType | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const pop = useRef<HTMLDivElement>(null);
+  // Текущий режим — через ref: отложенная проверка выделения не должна видеть старый.
+  const modeRef = useRef(mode); modeRef.current = mode;
+  const can = !!p.onComment;
   const readSelection = useCallback(() => {
-    if (!editor || !p.onComment || mode) return;
+    if (!editor || !can || modeRef.current) return;
     const s = window.getSelection();
     const host = wrap.current;
     if (!s || s.isCollapsed || !s.rangeCount || !host || !editor.view.dom.contains(s.anchorNode) || !editor.view.dom.contains(s.focusNode)) { setBubble(null); return; }
@@ -79,9 +83,10 @@ export default function RichEditor(p: RichEditorProps) {
       const r = s.getRangeAt(0).getBoundingClientRect(); const h = host.getBoundingClientRect();
       setBubble({ x: Math.max(8, Math.min(h.width - 300, r.left - h.left + r.width / 2 - 150)), y: r.top - h.top - 48, anchor });
     } catch { setBubble(null); }
-  }, [editor, p.onComment, mode]);
+  }, [editor, can]);
   useEffect(() => {
-    const up = () => setTimeout(readSelection, 0);
+    // Клики внутри окна комментария выделение не трогают.
+    const up = (e: Event) => { if (pop.current?.contains(e.target as Node)) return; setTimeout(readSelection, 0); };
     document.addEventListener("mouseup", up); document.addEventListener("keyup", up); document.addEventListener("touchend", up);
     return () => { document.removeEventListener("mouseup", up); document.removeEventListener("keyup", up); document.removeEventListener("touchend", up); };
   }, [readSelection]);
@@ -105,7 +110,7 @@ export default function RichEditor(p: RichEditorProps) {
       <div ref={wrap} className="relative px-0 py-4 sm:px-4 sm:py-6">
         <div className="dk-page"><EditorContent editor={editor} /></div>
         {bubble && (
-          <div className="absolute z-30 w-[300px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1.5 shadow-xl" style={{ left: bubble.x, top: Math.max(0, bubble.y) }} onMouseDown={e => { if ((e.target as HTMLElement).tagName !== "TEXTAREA") e.preventDefault(); }}>
+          <div ref={pop} className="absolute z-30 w-[300px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1.5 shadow-xl" style={{ left: bubble.x, top: Math.max(0, bubble.y) }} onMouseDown={e => { if ((e.target as HTMLElement).tagName !== "TEXTAREA") e.preventDefault(); }}>
             {!mode ? (
               <div className="flex gap-1">
                 <BubbleBtn type="fix" onClick={() => setMode("fix")} icon={<PenLine className="h-4 w-4" />} />
