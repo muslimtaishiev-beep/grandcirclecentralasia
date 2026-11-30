@@ -46,7 +46,11 @@ const Login: React.FC<LoginProps> = ({ lang = "ru" }) => {
     if (mode === 'resetPassword' && oobCode) {
       setIsConfirmModalOpen(true);
     }
-  }, [mode, oobCode]);
+    // Ссылка «установить пароль» из письма устарела (живёт 7 дней).
+    if (searchParams.get('linkExpired')) {
+      setError(lang === 'ru' ? 'Ссылка из письма устарела. Нажмите «Забыли пароль?» или попросите администратора прислать новую.' : 'The link has expired. Use “Forgot password?” or ask your administrator for a new one.');
+    }
+  }, [mode, oobCode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const redirectUserByRole = async (userRecord?: any) => {
     const loggedUser = userRecord || auth.currentUser;

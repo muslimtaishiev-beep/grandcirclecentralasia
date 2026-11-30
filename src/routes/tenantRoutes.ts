@@ -13,12 +13,40 @@ import { accessChangeDenied, callerPermissions, activeMembership, canAssignSyste
 import { syncClaims } from "../server/claims.js";
 import { actorOf, diffRows, writeAudit } from "../server/audit.js";
 import { sendStaffInviteEmail } from "../../emailService.js";
+import { neverSignedIn, sendPasswordSetup } from "../server/passwordLink.js";
 import { appUrl } from "../server/emailEvents.js";
 import { resolveWorkspaceConfig } from "../shared/workspaceConfig.js";
 import { stripTenantSecrets } from "../server/tenantView.js";
 import { sanitizeLegal } from "../shared/legal.js";
 
 const router = Router();
+
+/**
+ * Письмо приглашённому. Не входил ни разу — «установить пароль» (ссылка
+ * на неделю), иначе — «вас добавили» со ссылкой на вход. onlyIfNew — только
+ * первому случаю (повторное приглашение уже работающего человека — без письма).
+ * link наружу — только если письмо не ушло и человек ещё без пароля.
+ */
+async function inviteMail(tenantId: string, uid: string, name: string, role: string, onlyIfNew = false): Promise<{ sent: boolean; link: string | null; needsPassword: boolean }> {
+  try {
+    const user = await admin.auth().getUser(uid);
+    const needsPassword = neverSignedIn(user);
+    if (needsPassword) {
+      const r = await sendPasswordSetup({ tenantId, user, fullName: name, role, kind: "invite" });
+      return { sent: r.sent, link: r.sent ? null : r.link || null, needsPassword };
+    }
+    if (onlyIfNew || !user.email) return { sent: false, link: null, needsPassword };
+    const t = await admin.firestore().collection("tenants").doc(tenantId).get();
+    const r = await sendStaffInviteEmail({
+      tenantId, email: resolveWorkspaceConfig(t.data()?.workspaceConfig).email, to: user.email, fullName: name,
+      tenantName: String(t.data()?.name || "Организация"), role, resetLink: `${await appUrl()}/login`, mode: "existing",
+    });
+    return { sent: r.sent, link: null, needsPassword };
+  } catch (e: any) {
+    console.error("[Tenants/Invite] письмо не отправилось:", e?.message);
+    return { sent: false, link: null, needsPassword: false };
+  }
+}
 /** Организация для проверки раздела — только из пути: тело запроса её не подменяет. */
 const byPathId = (req: any) => req.params.id;
 
@@ -372,7 +400,10 @@ router.post("/:id/invite", requireFirebaseAuth, requireTeam, async (req: any, re
       });
       const synced = await syncClaimsSafe(db, targetUserId);
       await writeAudit(db, tenantId, { actor: actorOf(req.user), action: "role.change", section: "access", target: { kind: "member", id: targetUserId, name: staffName }, detail: "Повторное приглашение", changes: diffRows([["Должность", existing.role, assignedRole], ["Личные права", migrateLegacyPermissions(existing).join(", "), wantedPerms.join(", ")]]) });
-      return res.json({ success: true, claimsSynced: synced, message: synced ? "Имя, роль и разрешения сотрудника обновлены" : CLAIMS_LAG });
+      // Так и не вошёл — повторное приглашение заново присылает «установить пароль».
+      const again = await inviteMail(tenantId, targetUserId, staffName, assignedRole, true);
+      const sentNote = again.needsPassword ? (again.sent ? ` Письмо для входа отправлено повторно на ${email}.` : " Письмо для входа не ушло.") : "";
+      return res.json({ success: true, claimsSynced: synced, inviteEmailSent: again.sent, inviteLink: again.link, message: (synced ? "Имя, роль и разрешения сотрудника обновлены." : CLAIMS_LAG) + sentNote });
     }
 
     const membershipId = `mem_${targetUserId}_${tenantId}`;
@@ -394,61 +425,21 @@ router.post("/:id/invite", requireFirebaseAuth, requireTeam, async (req: any, re
     const claimsSynced = await syncClaimsSafe(db, targetUserId);
     await writeAudit(db, tenantId, { actor: actorOf(req.user), action: "invite", section: "staff", target: { kind: "member", id: targetUserId, name: staffName }, detail: `${email} · ${assignedRole}${wantedPerms.length ? ` · личных прав: ${wantedPerms.length}` : ""}` });
 
-    // Письмо сотруднику. Firebase сам ничего не шлёт: аккаунт создавался с
-    // временным паролем, который видел только админ на экране, — сотрудник
-    // оставался без письма и без пароля, если админ не переслал его руками.
-    // sendOobCode — единственный путь, где письмо отправляет сам Firebase;
-    // для нового аккаунта это «установите пароль», для существующего — сброс.
-    let inviteEmailSent = false;
-    if (createdNow) {
-      try {
-        const apiKey = process.env.VITE_FIREBASE_API_KEY || "AIzaSyBefuNSd2j9CJJ92EWcg0am9s3zBSSHS4Y";
-        const oob = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${apiKey}`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ requestType: "PASSWORD_RESET", email }),
-        });
-        inviteEmailSent = oob.ok;
-      } catch (e: any) {
-        // Членство важнее письма: сотрудник добавлен, а про письмо честно
-        // говорим в ответе — админ дошлёт руками.
-        console.error("[Tenants/Invite] письмо не отправилось:", e?.message);
-      }
-    } else {
-      // Существующему человеку — только «вас добавили», без сброса пароля.
-      try {
-        const t = await db.collection("tenants").doc(tenantId).get();
-        const r = await sendStaffInviteEmail({
-          tenantId,
-          email: resolveWorkspaceConfig(t.data()?.workspaceConfig).email,
-          to: email,
-          fullName: staffName,
-          tenantName: String(t.data()?.name || "Организация"),
-          role: assignedRole,
-          resetLink: `${await appUrl()}/login`,
-          existingAccount: true,
-        });
-        inviteEmailSent = r.sent;
-      } catch (e: any) {
-        console.error("[Tenants/Invite] письмо не отправилось:", e?.message);
-      }
-    }
-
-    // Пароль наружу не отдаём никогда. Ссылка «установить пароль» — только
-    // для аккаунта, созданного этим запросом, и только если письмо не ушло.
-    let inviteLink: string | null = null;
-    if (!inviteEmailSent && createdNow) {
-      try { inviteLink = await admin.auth().generatePasswordResetLink(email); } catch (e: any) { console.error("[Tenants/Invite] ссылка не создана:", e?.message); }
-    }
+    // Письмо сотруднику: новому или так и не вошедшему — «установить пароль»
+    // (ссылка живёт неделю), входившему раньше — «вас добавили».
+    const mail = await inviteMail(tenantId, targetUserId, staffName, assignedRole);
+    const inviteEmailSent = mail.sent;
+    const inviteLink = mail.link;
     return res.json({
       success: true,
       inviteEmailSent,
       inviteLink,
       claimsSynced,
       message: inviteEmailSent
-        ? (createdNow ? `Сотрудник добавлен. Письмо со ссылкой для входа отправлено на ${email}` : `Сотрудник добавлен. Письмо отправлено на ${email}`)
+        ? (mail.needsPassword ? `Сотрудник добавлен. Письмо со ссылкой для входа отправлено на ${email}` : `Сотрудник добавлен. Письмо отправлено на ${email}`)
         : inviteLink
           ? "Сотрудник добавлен, но письмо не ушло — передайте ему ссылку для входа"
-          : createdNow
+          : mail.needsPassword
             ? "Сотрудник добавлен, но письмо не ушло — отправьте ему сброс пароля со страницы входа"
             : "Сотрудник добавлен. У него уже есть учётная запись — пусть войдёт как обычно",
     });

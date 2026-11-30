@@ -124,24 +124,29 @@ interface StaffInviteEmailParams {
   tenantName: string;
   role: string;
   resetLink: string;
-  /** Учётная запись уже была: в письме — «Войти», а не «Установить пароль». */
-  existingAccount?: boolean;
+  /** invite — «установить пароль»; existing — уже есть аккаунт, «Войти»; reset — сменить пароль. */
+  mode?: "invite" | "existing" | "reset";
 }
 
 export async function sendStaffInviteEmail(params: StaffInviteEmailParams): Promise<{ sent: boolean; reason?: string }> {
   if (!params.to || !params.to.includes("@")) return { sent: false, reason: "Invalid recipient email" };
 
-  const { fullName, tenantName, role, resetLink, existingAccount } = params;
-  const lead = existingAccount ? "Войдите своей учётной записью — организация появится в списке." : "Чтобы начать работу, задайте пароль для вашего аккаунта по кнопке ниже.";
-  const cta = existingAccount ? "Войти" : "Установить пароль и войти";
+  const { fullName, tenantName, role, resetLink } = params;
+  const mode = params.mode || "invite";
+  const lead = mode === "existing" ? "Войдите своей учётной записью — организация появится в списке."
+    : "Чтобы начать работу, задайте пароль по кнопке ниже. Ссылка действует 7 дней; если не успеете — попросите администратора прислать новую.";
+  const cta = mode === "existing" ? "Войти" : mode === "reset" ? "Установить новый пароль" : "Установить пароль и войти";
+  const intro = mode === "reset"
+    ? `Администратор «<strong style="color:#0f172a;">${escapeHtml(tenantName)}</strong>» отправил вам ссылку, чтобы задать пароль для входа в рабочее пространство.`
+    : `Вас пригласили присоединиться к рабочему пространству
+      «<strong style="color:#0f172a;">${escapeHtml(tenantName)}</strong>»${role ? ` в роли
+      <strong style="color:#0f172a;">${escapeHtml(role)}</strong>` : ""}.`;
 
   const body = `
-    <p style="margin:0 0 4px;font-size:13px;color:#64748b;text-transform:uppercase;letter-spacing:0.4px;font-weight:600;">Приглашение в команду</p>
+    <p style="margin:0 0 4px;font-size:13px;color:#64748b;text-transform:uppercase;letter-spacing:0.4px;font-weight:600;">${mode === "reset" ? "Пароль для входа" : "Приглашение в команду"}</p>
     <h1 style="margin:0 0 20px;font-size:22px;color:#0f172a;">Здравствуйте, ${escapeHtml(fullName)}!</h1>
     <p style="margin:0 0 20px;font-size:14px;line-height:22px;color:#475569;">
-      Вас пригласили присоединиться к рабочему пространству
-      «<strong style="color:#0f172a;">${escapeHtml(tenantName)}</strong>» в роли
-      <strong style="color:#0f172a;">${escapeHtml(role)}</strong>.
+      ${intro}
     </p>
     <p style="margin:0 0 28px;font-size:14px;line-height:22px;color:#475569;">
       ${lead}
@@ -166,7 +171,7 @@ export async function sendStaffInviteEmail(params: StaffInviteEmailParams): Prom
       fromName: params.email?.fromName || tenantName || "Образовательная платформа",
       replyTo: params.email?.replyTo,
       to: params.to,
-      subject: `Приглашение в «${tenantName}»`,
+      subject: mode === "reset" ? `Пароль для входа — «${tenantName}»` : `Приглашение в «${tenantName}»`,
       html: emailShell(tenantName, body, params.email?.signature || ""),
     });
   } catch (e: any) {

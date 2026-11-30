@@ -33,7 +33,8 @@ export async function sendLogged(p: LoggedMail): Promise<{ sent: boolean; reason
       tenantId: p.tenantId, event: p.kind, raw: true, to, status: r.sent ? "sent" : "failed", reason: r.reason || "",
       at: Date.now(), firstAt: Date.now(), tries: 1, subject: String(p.subject).slice(0, 250), templateId: "", actionUrl: "",
       ctx: { label: String(p.label || "").slice(0, 160) },
-      html: p.kind !== "invite" && p.html.length <= MAX_HTML ? p.html : "", // в приглашении — одноразовая ссылка, не храним fromName: String(p.fromName || "").slice(0, 120), replyTo: String(p.replyTo || "").slice(0, 200),
+      html: p.kind !== "invite" && p.html.length <= MAX_HTML ? p.html : "", // в приглашении — ссылка на пароль, не храним
+      fromName: String(p.fromName || "").slice(0, 120), replyTo: String(p.replyTo || "").slice(0, 200),
     });
   } catch (e) { console.error("[mail-log]", e); }
   return r;

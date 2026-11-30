@@ -12,6 +12,7 @@ import { forgetAccount, revokeAllSessions } from "../server/session.js";
 import { checkTenantOpen, invalidateTenant } from "../server/tenantAccess.js";
 import { AUDIT_ACTIONS, actorOf, writeAudit, type AuditSection } from "../server/audit.js";
 import { resolveWorkspaceConfig } from "../shared/workspaceConfig.js";
+import { neverSignedIn, sendPasswordSetup } from "../server/passwordLink.js";
 import { applyBulk, classesText, levelsOf, mergeDirectory, placementOf, sanitizeDirectory, sanitizePlacement, LEVEL_LABEL, type StaffDirectory, type StaffPlacement } from "../shared/staffPlacement.js";
 
 /**
@@ -389,25 +390,6 @@ router.post("/:id/staff/:uid/revoke-sessions", requireFirebaseAuth, need("team:m
   }
 });
 
-/**
- * Письмо «установить / сменить пароль» на почту учётной записи. Ссылка
- * уходит только владельцу почты — наружу её не отдаём никогда.
- */
-async function sendPasswordEmail(email: string): Promise<boolean> {
-  const key = process.env.VITE_FIREBASE_API_KEY;
-  if (!key || !email) return false;
-  try {
-    const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${key}`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requestType: "PASSWORD_RESET", email }),
-    });
-    return r.ok;
-  } catch (e: any) {
-    console.error("[admin] password email", e?.message);
-    return false;
-  }
-}
-
 /** Читаемый временный пароль: без похожих символов (0/O, 1/l). */
 function tempPassword(): string {
   const abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -433,7 +415,10 @@ router.post("/:id/staff/:uid/reset-password", requireFirebaseAuth, need("team:ma
 
     if (mode === "email") {
       if (!u.email) return fail(res, 409, "У сотрудника нет почты — задайте пароль сами");
-      if (!(await sendPasswordEmail(u.email))) return fail(res, 502, "Письмо не отправилось — попробуйте позже");
+      // То же письмо, что при приглашении: от организации, ссылка живёт неделю.
+      const user = await admin.auth().getUser(uid);
+      const r = await sendPasswordSetup({ tenantId: String(req.params.id), user, fullName: String(m.displayName || "") || undefined, role: String(m.role || ""), kind: neverSignedIn(user) ? "invite" : "reset" });
+      if (!r.sent) return fail(res, 502, `Письмо не отправилось${r.reason ? `: ${r.reason}` : ""}`);
       await audited(req, m, "staff.password", "security", u.email);
       return res.json({ success: true, mode, sentTo: u.email });
     }
@@ -474,7 +459,9 @@ router.post("/:id/staff/:uid/resend-invite", requireFirebaseAuth, need("team:man
     const p = await pendingInvite(req, res);
     if (!p) return;
     if (!p.u.email) return fail(res, 409, "У сотрудника нет почты");
-    if (!(await sendPasswordEmail(p.u.email))) return fail(res, 502, "Письмо не отправилось — попробуйте позже");
+    const user = await admin.auth().getUser(String(p.m.userId));
+    const r = await sendPasswordSetup({ tenantId: String(req.params.id), user, fullName: String(p.m.displayName || "") || undefined, role: String(p.m.role || ""), kind: "invite" });
+    if (!r.sent) return fail(res, 502, `Письмо не отправилось${r.reason ? `: ${r.reason}` : ""}`);
     await audited(req, p.m, "invite.resend", "staff", p.u.email);
     return res.json({ success: true, sentTo: p.u.email });
   } catch (e: any) {

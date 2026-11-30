@@ -11,6 +11,7 @@ import { verifySession } from "../server/session.js";
 import { recordLogin, deviceOf, ipOf } from "../server/loginAlerts.js";
 import { actorOf, writeAudit } from "../server/audit.js";
 import { resolveWorkspaceConfig } from "../shared/workspaceConfig.js";
+import { neverSignedIn, redeemPasswordLink, sendPasswordSetup } from "../server/passwordLink.js";
 
 const router = Router();
 
@@ -180,6 +181,19 @@ function emailInviteHint(reason?: string): string {
   return raw ? `Почтовый сервис отказал: ${raw}` : "Письмо отправить не удалось.";
 }
 
+// GET /api/auth/password-link/:token — ссылка из письма «установить пароль»:
+// выпускаем свежую ссылку Firebase (её срок — час) и перенаправляем.
+router.get("/password-link/:token", async (req: any, res: any) => {
+  try {
+    const link = await redeemPasswordLink(String(req.params.token || ""));
+    if (link) return res.redirect(302, link);
+    return res.redirect(302, `${await appUrl()}/login?linkExpired=1`);
+  } catch (e: any) {
+    console.error("[Auth/PasswordLink]", e?.message);
+    return res.redirect(302, `${await appUrl()}/login?linkExpired=1`);
+  }
+});
+
 // POST /api/auth/send-employee-invite - Create user and send invite email
 router.post("/send-employee-invite", requireFirebaseAuth, async (req: any, res: any) => {
   try {
@@ -318,25 +332,28 @@ router.post("/send-employee-invite", requireFirebaseAuth, async (req: any, res: 
     // password-reset link — replaces the old sendOobCode call, which only fires
     // Firebase's default (unbranded, English-first) template with no control over
     // content or language.
+    // Новый аккаунт или тот, кто так и не вошёл, — письмо «установить пароль»
+    // (ссылка живёт неделю). Входивший раньше — «вас добавили» со ссылкой на вход.
+    const needsPassword = createdNow || neverSignedIn(userRecord);
     let emailResult: { sent: boolean; reason?: string } = { sent: false, reason: "not attempted" };
     let resetLink = "";
     try {
-      // Существовавшему аккаунту ссылку сброса не создаём вовсе: письмо
-      // «вас добавили» со ссылкой на вход.
-      resetLink = createdNow ? await admin.auth().generatePasswordResetLink(email) : `${await appUrl()}/login`;
-      emailResult = await sendStaffInviteEmail({
-        tenantId,
-        email: resolveWorkspaceConfig(targetTenantDoc.data()?.workspaceConfig).email,
-        to: email,
-        fullName: fullName || email.split("@")[0],
-        tenantName: orgName,
-        role: membershipDoc.role || resolvedRole,
-        resetLink,
-        existingAccount: !createdNow,
-      });
-      if (!emailResult.sent) {
-        console.warn("[Auth/Invite] Branded invite email not sent:", emailResult.reason);
+      if (needsPassword) {
+        const r = await sendPasswordSetup({ tenantId: targetTenantId, user: userRecord, fullName: fullName || undefined, role: membershipDoc.role || resolvedRole, kind: "invite" });
+        emailResult = r; resetLink = r.link;
+      } else {
+        emailResult = await sendStaffInviteEmail({
+          tenantId,
+          email: resolveWorkspaceConfig(targetTenantDoc.data()?.workspaceConfig).email,
+          to: email,
+          fullName: fullName || email.split("@")[0],
+          tenantName: orgName,
+          role: membershipDoc.role || resolvedRole,
+          resetLink: `${await appUrl()}/login`,
+          mode: "existing",
+        });
       }
+      if (!emailResult.sent) console.warn("[Auth/Invite] Branded invite email not sent:", emailResult.reason);
     } catch (mailErr: any) {
       console.warn("[Auth/Invite] Failed to generate/send invite email:", mailErr.message);
     }
@@ -351,8 +368,8 @@ router.post("/send-employee-invite", requireFirebaseAuth, async (req: any, res: 
       // понять почему, ни дать сотруднику войти.
       emailError: emailResult.sent ? null : emailInviteHint(emailResult.reason),
       // Ссылка «установить пароль» — только для аккаунта, созданного сейчас.
-      inviteLink: !emailResult.sent && createdNow ? (resetLink || null) : null,
-      existingAccount: !createdNow,
+      inviteLink: !emailResult.sent && needsPassword ? (resetLink || null) : null,
+      existingAccount: !needsPassword,
       claimsSynced,
     });
   } catch (error: any) {

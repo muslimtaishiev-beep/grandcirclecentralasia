@@ -1,5 +1,6 @@
 import admin from "firebase-admin";
 import { syncClaims } from "./claims.js";
+import { neverSignedIn, sendPasswordSetup } from "./passwordLink.js";
 
 /**
  * Создание организации — только сервером.
@@ -128,25 +129,19 @@ export async function provisionTenant(db: Db, input: ProvisionInput): Promise<Pr
   });
   try { await syncClaims(db, ownerUid); } catch (e: any) { console.error("[provisionTenant] claims:", e?.message); }
 
-  // Письмо «установите пароль»: только sendOobCode реально отправляет почту.
+  // Письмо «установите пароль» — то же, что сотрудникам (ссылка на неделю).
+  // Владелец, который уже входил на платформу, пароль знает — ему без письма.
   let inviteEmailSent = false;
   let inviteLink: string | undefined;
-  const apiKey = process.env.VITE_FIREBASE_API_KEY;
-  if (apiKey) {
-    try {
-      const oob = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${apiKey}`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestType: "PASSWORD_RESET", email: ownerEmail }),
-      });
-      inviteEmailSent = oob.ok;
-    } catch (e: any) {
-      console.error("[provisionTenant] письмо владельцу:", e?.message);
+  try {
+    const owner = await admin.auth().getUser(ownerUid);
+    if (createdOwner || neverSignedIn(owner)) {
+      const r = await sendPasswordSetup({ tenantId, user: owner, role: "Владелец", kind: "invite" });
+      inviteEmailSent = r.sent;
+      if (!r.sent && r.link) inviteLink = r.link;
     }
-  }
-  // Письмо не ушло — ссылку получает суперадмин (только для нового, ещё без
-  // пароля аккаунта: ссылку сброса чужого существующего аккаунта не выдаём).
-  if (!inviteEmailSent && createdOwner) {
-    try { inviteLink = await admin.auth().generatePasswordResetLink(ownerEmail); } catch { /* пусто */ }
+  } catch (e: any) {
+    console.error("[provisionTenant] письмо владельцу:", e?.message);
   }
 
   return { tenantId, subdomain: sub, ownerUid, ownerEmail, inviteEmailSent, ...(inviteLink ? { inviteLink } : {}) };
