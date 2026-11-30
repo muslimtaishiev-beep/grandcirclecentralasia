@@ -193,7 +193,7 @@ const Login: React.FC<LoginProps> = ({ lang = "ru" }) => {
       }, 2500);
     } catch (err: any) {
       if (err.code === 'auth/invalid-action-code' || err.code === 'auth/expired-action-code') {
-        setConfirmError(lang === 'ru' ? 'Ссылка для сброса пароля устарела или уже была использована. Запросите сброс пароля заново.' : 'Reset code is invalid or expired. Please request a new link.');
+        setConfirmError(lang === 'ru' ? 'Ссылка устарела или уже была использована. Откройте ссылку из письма ещё раз или нажмите «Забыли пароль?».' : 'Reset code is invalid or expired. Please request a new link.');
       } else {
         setConfirmError(err.message || (lang === 'ru' ? 'Ошибка при сохранении нового пароля.' : 'Failed to reset password.'));
       }

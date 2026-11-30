@@ -27,7 +27,11 @@ export async function redeemPasswordLink(token: string): Promise<string | null> 
   // Почта учётной записи могла смениться — берём текущую.
   const u = await admin.auth().getUser(String(d.uid)).catch(() => null);
   if (!u?.email) return null;
-  return admin.auth().generatePasswordResetLink(u.email);
+  const fb = new URL(await admin.auth().generatePasswordResetLink(u.email));
+  const code = fb.searchParams.get("oobCode");
+  // Своё окно «новый пароль» на странице входа — на русском и в оформлении
+  // платформы; без кода — страница Firebase как есть.
+  return code ? `${await appUrl()}/login?mode=resetPassword&oobCode=${encodeURIComponent(code)}` : fb.toString();
 }
 
 /** Человек ещё ни разу не входил — ему нужна ссылка установки пароля, а не «войти». */
