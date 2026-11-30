@@ -30,6 +30,8 @@ export interface FolderAccess {
   view: Audience;
   /** Кто может загружать. */
   upload: Audience;
+  /** Кто может править чужие файлы папки (свои — всегда). */
+  edit: Audience;
   /** Кто управляет (кроме тех, у кого право «Управление документами»). */
   managers: string[];
   /** Загружающие видят только свои файлы (по умолчанию). */
@@ -62,9 +64,49 @@ export interface DocFile {
   itemId?: string | null;
   status: "uploading" | "ready";
   deletedAt?: number | null;
+  /** Кому автор или управляющий дал править этот файл. */
+  editors?: string[];
+  /** Черновик редактора (JSON в хранилище) — источник правды после первой правки. */
+  content?: { kind: "doc" | "sheet"; rev: number; path: string; at: number; by: { uid: string; name: string } } | null;
+  /** Прежние версии файла (последние сверху). */
+  versions?: FileVersion[];
+  /** Сеанс правки, к которому относится текущая версия: в его пределах версия обновляется, а не множится. */
+  versionSession?: string | null;
+  editedAt?: number | null;
+  editedBy?: { uid: string; name: string } | null;
+  /** Сейчас правит. */
+  editing?: { uid: string; name: string; until: number; session: string } | null;
 }
 
-export const ROOT_ACCESS: FolderAccess = { view: { ...EMPTY_AUDIENCE, all: true }, upload: { ...EMPTY_AUDIENCE }, managers: [], ownOnly: true, inherit: false };
+export interface FileVersion { path: string; size: number; at: number; by: { uid: string; name: string } }
+export const MAX_VERSIONS = 20;
+/** Метка «сейчас редактирует» живёт столько без продления. */
+export const LEASE_MS = 90_000;
+
+/** Что можно открыть в редакторе: текст (Word, txt) или таблицу (Excel, csv). */
+export function editKind(name: string): "doc" | "sheet" | null {
+  const e = extOf(name);
+  if (e === "docx" || e === "txt") return "doc";
+  if (e === "xlsx" || e === "csv") return "sheet";
+  return null;
+}
+
+export interface FileRights { see: boolean; comment: boolean; edit: boolean; share: boolean }
+
+/**
+ * Права на файл. Видит — по папке (или свой); комментирует — каждый, кто
+ * видит; правит — автор, управляющие, выданные редакторы и «Кто редактирует»
+ * папки; раздаёт право править — автор и управляющие.
+ */
+export function fileRights(f: Pick<DocFile, "uploadedBy" | "editors">, folder: FolderRights, access: FolderAccess, me: StaffLite, visible: boolean): FileRights {
+  const own = f.uploadedBy.uid === me.uid;
+  const see = visible || own;
+  if (!see) return { see: false, comment: false, edit: false, share: false };
+  const edit = folder.manage || own || (f.editors || []).includes(me.uid) || inAudience(access.edit || EMPTY_AUDIENCE, me);
+  return { see, comment: true, edit, share: folder.manage || own };
+}
+
+export const ROOT_ACCESS: FolderAccess = { view: { ...EMPTY_AUDIENCE, all: true }, upload: { ...EMPTY_AUDIENCE }, edit: { ...EMPTY_AUDIENCE }, managers: [], ownOnly: true, inherit: false };
 export const CHILD_ACCESS: FolderAccess = { ...ROOT_ACCESS, inherit: true };
 
 const clip = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
@@ -87,7 +129,7 @@ export function sanitizeAudience(raw: unknown): Audience {
 export function sanitizeAccess(raw: unknown, root: boolean): FolderAccess {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
-    view: sanitizeAudience(r.view ?? ROOT_ACCESS.view), upload: sanitizeAudience(r.upload),
+    view: sanitizeAudience(r.view ?? ROOT_ACCESS.view), upload: sanitizeAudience(r.upload), edit: sanitizeAudience(r.edit),
     managers: ids(r.managers, 50), ownOnly: r.ownOnly !== false, inherit: !root && r.inherit !== false,
   };
 }

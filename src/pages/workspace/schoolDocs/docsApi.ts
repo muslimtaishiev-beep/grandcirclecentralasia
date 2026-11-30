@@ -1,5 +1,6 @@
 import { apiCall, del, post, put } from "../../../lib/eduApi";
-import type { Audience, DocRequest, FolderAccess, FolderRights, RequestStats, Submission, SubmitStatus } from "../../../shared/schoolDocs";
+import type { Audience, DocRequest, FileRights, FolderAccess, FolderRights, RequestStats, Submission, SubmitStatus } from "../../../shared/schoolDocs";
+import type { CommentAnchor, CommentType, DocComment } from "../../../shared/docComments";
 import type { StaffPlacement } from "../../../shared/staffPlacement";
 import type { DocsStaff } from "./AudiencePicker";
 
@@ -23,11 +24,41 @@ export const docsApi = (t: string) => ({
   updateRequest: (id: string, body: object) => put<{ added: number; dropped: number }>(`/api/school-docs/${t}/requests/${id}`, body),
   remind: (id: string) => post<{ sent: number; left: number }>(`/api/school-docs/${t}/requests/${id}/remind`),
   review: (id: string, uid: string, status: "accepted" | "returned", comment = "") => post(`/api/school-docs/${t}/requests/${id}/review`, { uid, status, comment }),
+  // Просмотр, правка, комментарии.
+  open: (id: string) => apiCall<OpenFile>(`/api/school-docs/${t}/files/${id}/open`),
+  lease: (id: string, session: string, release = false) => post<{ until: number }>(`/api/school-docs/${t}/files/${id}/lease`, { session, release }),
+  bodyUrl: (id: string, session: string, rev: number) => post<{ url: string; rev: number; path: string }>(`/api/school-docs/${t}/files/${id}/body-url`, { session, rev }),
+  bodyCommit: (id: string, session: string, rev: number, path: string) => post<{ rev: number }>(`/api/school-docs/${t}/files/${id}/body-commit`, { session, rev, path }),
+  versionUrl: (id: string, session: string, size: number) => post<{ url: string; path: string; contentType: string }>(`/api/school-docs/${t}/files/${id}/version-url`, { session, size }),
+  versionCommit: (id: string, session: string, path: string) => post<{ size: number }>(`/api/school-docs/${t}/files/${id}/version-commit`, { session, path }),
+  versionLink: (id: string, i: number, download = false) => apiCall<{ url: string }>(`/api/school-docs/${t}/files/${id}/versions/${i}${download ? "?download=1" : ""}`),
+  restoreVersion: (id: string, i: number) => post(`/api/school-docs/${t}/files/${id}/restore`, { i }),
+  setEditors: (id: string, uids: string[]) => put<{ editors: { uid: string; name: string }[] }>(`/api/school-docs/${t}/files/${id}/editors`, { uids }),
+  comments: (id: string) => apiCall<{ comments: DocComment[] }>(`/api/school-docs/${t}/files/${id}/comments`),
+  addComment: (id: string, body: { anchor: CommentAnchor | null; type: CommentType; text: string }) => post<{ comment: DocComment }>(`/api/school-docs/${t}/files/${id}/comments`, body),
+  reply: (cid: string, text: string) => post<{ comment: DocComment }>(`/api/school-docs/${t}/comments/${cid}/reply`, { text }),
+  resolve: (cid: string, resolved: boolean) => post<{ comment: DocComment }>(`/api/school-docs/${t}/comments/${cid}/resolve`, { resolved }),
+  deleteComment: (cid: string) => del(`/api/school-docs/${t}/comments/${cid}`),
 });
+
+export interface OpenFile {
+  file: { id: string; folderId: string; name: string; size: number; type: string; uploadedBy: { uid: string; name: string }; at: number; editedAt: number | null; editedBy: { uid: string; name: string } | null; requestId: string | null };
+  folderName: string;
+  kind: "doc" | "sheet" | null;
+  rights: FileRights;
+  me: { uid: string; name: string };
+  url: string;
+  body: { kind: "doc" | "sheet"; rev: number; at: number; by: { uid: string; name: string }; url: string } | null;
+  editing: { uid: string; name: string; until: number } | null;
+  versions: { i: number; size: number; at: number; by: { uid: string; name: string } }[];
+  editors: { uid: string; name: string }[];
+  comments: DocComment[];
+  staff?: { uid: string; name: string; positionName: string }[];
+}
 export type DocsApi = ReturnType<typeof docsApi>;
 
 export interface FolderRow { id: string; name: string; parentId: string | null; rights: FolderRights; access?: FolderAccess; updatedAt: number }
-export interface FileRow { id: string; folderId: string; name: string; size: number; type: string; uploadedBy: { uid: string; name: string }; at: number; requestId: string | null; itemId: string | null }
+export interface FileRow { id: string; folderId: string; name: string; size: number; type: string; uploadedBy: { uid: string; name: string }; at: number; requestId: string | null; itemId: string | null; canEdit?: boolean }
 export type { Audience };
 
 /** Загрузка в хранилище напрямую по подписанной ссылке, с прогрессом. */
@@ -70,4 +101,4 @@ export interface RequestDetail {
 }
 
 /** Кому открыта папка: null — «все сотрудники». */
-export interface SharedWith { managers: string[]; upload: string[] | null; view: string[] | null; ownOnly: boolean }
+export interface SharedWith { managers: string[]; upload: string[] | null; edit?: string[] | null; view: string[] | null; ownOnly: boolean }

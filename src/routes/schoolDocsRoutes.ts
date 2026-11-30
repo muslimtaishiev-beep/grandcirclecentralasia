@@ -10,11 +10,12 @@ import { deliver } from "../server/notify.js";
 import { cancelJob, registerJobHandler, scheduleJob } from "../server/scheduler.js";
 import { appUrl } from "../server/emailEvents.js";
 import { orgTimeZone } from "../server/orgTime.js";
+import { mountFileEditing } from "./schoolDocsEditRoutes.js";
 import {
   MAX_RECIPIENTS, STATUS_TEXT, audienceEmpty, audienceMembers, describeAudience, isComplete, itemsFor, requestStats, sanitizeRequestInput, shortName, submitStatus,
   type DocRequest, type Submission,
   CHILD_ACCESS, FILE_TYPES, ROOT_ACCESS, TENANT_QUOTA, cleanFileName, extOf, fileProblem, folderPath, folderRights, fmtSize,
-  effectiveAccess, inAudience, sanitizeAccess, staffLite, type Audience, type DocFile, type DocFolder, type FolderRights, type StaffLite,
+  editKind, effectiveAccess, fileRights, inAudience, sanitizeAccess, staffLite, type Audience, type DocFile, type DocFolder, type FolderRights, type StaffLite,
 } from "../shared/schoolDocs.js";
 
 /**
@@ -80,7 +81,8 @@ const fileView = (f: DocFile) => ({ id: f.id, folderId: f.folderId, name: f.name
 /** Сколько места занято файлами организации. */
 async function usedBytes(t: string): Promise<number> {
   const s = await col(t, "doc_files").get();
-  return s.docs.reduce((n, d) => n + (d.data().status === "ready" ? Number(d.data().size) || 0 : 0), 0);
+  // Файл и его прежние версии.
+  return s.docs.reduce((n, d) => n + (d.data().status === "ready" ? (Number(d.data().size) || 0) + (d.data().versions || []).reduce((k: number, v: any) => k + (Number(v.size) || 0), 0) : 0), 0);
 }
 const quotaOf = async (t: string) => Number((await db().collection("tenants").doc(t).get()).data()?.docsQuota) || TENANT_QUOTA;
 
@@ -130,6 +132,7 @@ export function sharedWith(f: DocFolder, byId: Map<string, DocFolder>, staff: St
   return {
     managers,
     upload: everyone(a.upload) ? null : people(s => inAudience(a.upload, s)),
+    edit: a.edit && everyone(a.edit) ? null : people(s => !!a.edit && inAudience(a.edit, s)),
     view: everyone(a.view) || everyone(a.upload) ? null : people(s => inAudience(a.upload, s) || inAudience(a.view, s)),
     ownOnly: a.ownOnly,
   };
@@ -147,7 +150,7 @@ router.get("/:t/folders/:id", ...guard, async (req: any, res: any) => {
     const files = (await col(x.t, "doc_files").where("folderId", "==", f.id).get()).docs.map(d => ({ ...(d.data() as DocFile), id: d.id }))
       .filter(file => file.status === "ready" && !file.deletedAt && fileVisible(file, r, x.c)).sort((a, b) => b.at - a.at);
     const children = [...byId.values()].filter(c => c.parentId === f.id && !c.deletedAt).map(c => ({ c, cr: rightsIn(c, byId, x.c) })).filter(o => o.cr.see).map(o => folderView(o.c, o.cr)).sort((a, b) => a.name.localeCompare(b.name, "ru"));
-    return res.json({ success: true, folder: folderView(f, r), path: folderPath(f, byId).map(p => ({ id: p.id, name: p.name })), folders: children, files: files.map(fileView), shared: sharedWith(f, byId, x.staff) });
+    return res.json({ success: true, folder: folderView(f, r), path: folderPath(f, byId).map(p => ({ id: p.id, name: p.name })), folders: children, files: files.map(file => ({ ...fileView(file), canEdit: !!editKind(file.name) && fileRights(file, r, effectiveAccess(f, byId), x.c.me, true).edit })), shared: sharedWith(f, byId, x.staff) });
   } catch (e) { return oops(res, e); }
 });
 
@@ -314,7 +317,9 @@ async function fileFor(x: { t: string; c: DocsCaller }, id: string) {
   const r = rightsIn(folder, byId, x.c);
   const own = f.uploadedBy.uid === x.c.uid;
   // Свой файл по сбору видит и тот, у кого нет доступа к самой папке.
-  return { f, folder, byId, see: f.status === "ready" && (fileVisible(f, r, x.c) || own), edit: r.manage || own };
+  const see = f.status === "ready" && (fileVisible(f, r, x.c) || own);
+  const rights = fileRights(f, r, effectiveAccess(folder, byId), x.c.me, see);
+  return { f, folder, byId, see, edit: r.manage || own, rights, manage: r.manage };
 }
 
 /** Ссылка на чтение: открыть (inline) или скачать. */
@@ -704,6 +709,11 @@ router.post("/:t/requests/:id/upload-url", ...guard, async (req: any, res: any) 
     if ("error" in out) return fail(res, 400, out.error!);
     return res.json({ success: true, ...out });
   } catch (e) { return oops(res, e); }
+});
+
+mountFileEditing(router, {
+  guard, callerOf, fileFor, audit,
+  roomLeft: async (t, size) => ((await usedBytes(t)) + size > (await quotaOf(t)) ? `Место на диске организации закончилось (${fmtSize(await quotaOf(t))})` : null),
 });
 
 export default router;

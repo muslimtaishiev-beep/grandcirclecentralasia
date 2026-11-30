@@ -8,7 +8,7 @@ export default function FolderAccessModal({ name, value, root, staff, positions,
   name: string; value: FolderAccess; root: boolean; staff: DocsStaff[]; positions: { id: string; name: string }[];
   onClose: () => void; onSave: (a: FolderAccess) => Promise<void>;
 }) {
-  const [a, setA] = useState<FolderAccess>(() => ({ ...ROOT_ACCESS, ...value, view: { ...EMPTY_AUDIENCE, ...value.view }, upload: { ...EMPTY_AUDIENCE, ...value.upload } }));
+  const [a, setA] = useState<FolderAccess>(() => ({ ...ROOT_ACCESS, ...value, view: { ...EMPTY_AUDIENCE, ...value.view }, upload: { ...EMPTY_AUDIENCE, ...value.upload }, edit: { ...EMPTY_AUDIENCE, ...(value.edit || {}) } }));
   const [tab, setTab] = useState("view");
   const [busy, setBusy] = useState(false);
   const inherit = !root && a.inherit;
@@ -22,9 +22,10 @@ export default function FolderAccessModal({ name, value, root, staff, positions,
         )}
         {!inherit && (
           <>
-            <Tabs tabs={[{ id: "view", label: "Кто видит" }, { id: "upload", label: "Кто загружает" }, { id: "managers", label: "Кто управляет" }]} value={tab} onChange={setTab} />
+            <Tabs tabs={[{ id: "view", label: "Кто видит" }, { id: "upload", label: "Кто загружает" }, { id: "edit", label: "Кто редактирует" }, { id: "managers", label: "Кто управляет" }]} value={tab} onChange={setTab} />
             {tab === "view" && <AudiencePicker value={a.view} onChange={view => setA({ ...a, view })} staff={staff} positions={positions} allLabel="Вся школа" />}
             {tab === "upload" && <AudiencePicker value={a.upload} onChange={upload => setA({ ...a, upload })} staff={staff} positions={positions} allLabel="Все сотрудники" />}
+            {tab === "edit" && <AudiencePicker value={a.edit} onChange={edit => setA({ ...a, edit })} staff={staff} positions={positions} allLabel="Все сотрудники" />}
             {tab === "managers" && (
               <div className="space-y-2">
                 <AudiencePicker value={{ ...EMPTY_AUDIENCE, include: a.managers }} onChange={x => setA({ ...a, managers: x.include })} staff={staff} positions={[]} hideList peopleOnly />

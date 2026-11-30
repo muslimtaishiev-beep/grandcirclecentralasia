@@ -56,6 +56,9 @@ export const NOTIFY_EVENTS: NotifyEventDef[] = [
   { key: "docs.review", section: "docs", label: "Мои документы приняли или вернули", for: [], on: true },
   { key: "docs.submitted", section: "docs", label: "Сдали документы по моему сбору", for: [], on: true },
   { key: "docs.due", section: "docs", label: "Срок моего сбора прошёл — кто не сдал", for: [], on: true },
+  { key: "docs.comment", section: "docs", label: "Комментарий к моему документу", for: [], on: true },
+  { key: "docs.reply", section: "docs", label: "Ответ или «решено» в моих комментариях", for: [], on: true },
+  { key: "docs.edit-granted", section: "docs", label: "Мне дали править документ", for: [], on: true },
   { key: "email.failed", section: "email", label: "Письмо не ушло", for: ["admission:manage", "tests:manage", "team:manage", "certificates:issue", "crm:manage"], on: true },
 
   { key: "task", live: false, section: "work", label: "Задачи", for: [], on: true },

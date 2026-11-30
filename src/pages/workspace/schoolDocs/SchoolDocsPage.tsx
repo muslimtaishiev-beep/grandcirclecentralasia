@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
-import { ChevronRight, ClipboardCheck, Download, Eye, ExternalLink, File as FileIcon, FileImage, FileSpreadsheet, FileText, Folder, FolderOpen, FolderPlus, Pencil, RotateCcw, Shield, Trash2, Upload, UserCog } from "lucide-react";
+import { ChevronRight, ClipboardCheck, Download, Eye, FilePen, File as FileIcon, FileImage, FileSpreadsheet, FileText, Folder, FolderOpen, FolderPlus, Pencil, RotateCcw, Shield, Trash2, Upload, UserCog } from "lucide-react";
 import { Button, EmptyState, Modal, PageHeader, Spinner, Tabs, confirmDialog, input, toast, useUrlTab } from "../../../components/ui";
 import { fmtSize, shortName, type FolderAccess } from "../../../shared/schoolDocs";
 import { docsApi, uploadOne, type FileRow, type FolderRow, type SharedWith } from "./docsApi";
 import FolderAccessModal from "./FolderAccessModal";
 import type { DocsStaff } from "./AudiencePicker";
 import RequestsTab from "./RequestsTab";
+import FileViewer from "./FileViewer";
 
 /**
  * «Документы школы»: папки как на диске. Слева дерево, справа содержимое.
@@ -93,16 +94,17 @@ export default function SchoolDocsPage() {
     setUploads(u => u.filter(x => x.error));
   };
   uploadRef.current = files => {
-    if (tab !== "folders" || !folder) return;
+    if (tab !== "folders" || !folder || params.get("open")) return;
     if (!folder.rights.upload) { toast.error("В эту папку вам нельзя загружать"); return; }
     void upload(files);
   };
-  const openFile = async (f: FileRow, download = false) => {
-    // Окно открываем сразу (иначе браузер сочтёт его всплывающим), адрес подставляем после ответа.
-    const w = download ? null : window.open("about:blank", "_blank");
-    try { const { url } = await api.fileUrl(f.id, download); if (w) w.location.href = url; else window.location.href = url; }
-    catch (e: any) { w?.close(); toast.error(e.message); }
+  // Открыть — просмотрщик на весь экран (?open=файл), скачать — сразу.
+  const openFile = async (f: FileRow, download = false, edit = false) => {
+    if (!download) { const p = new URLSearchParams(params); p.set("open", f.id); p.delete("c"); if (edit) p.set("edit", "1"); else p.delete("edit"); setParams(p); return; }
+    try { const { url } = await api.fileUrl(f.id, true); window.location.href = url; } catch (e: any) { toast.error(e.message); }
   };
+  const viewing = params.get("open");
+  const closeViewer = () => { const p = new URLSearchParams(params); p.delete("open"); p.delete("c"); p.delete("edit"); setParams(p); };
   const renameFile = (f: FileRow) => setNaming({ title: "Переименовать файл", value: f.name, onSave: async name => { await api.updateFile(f.id, { name }); setNaming(null); await loadFolder(); } });
   const deleteFile = async (f: FileRow) => {
     if (!(await confirmDialog({ title: `Убрать «${f.name}» в корзину?`, confirmLabel: "В корзину", danger: true }))) return;
@@ -192,7 +194,7 @@ export default function SchoolDocsPage() {
                               <div className="truncate text-sm font-medium text-[var(--text-main)] hover:underline">{f.name}</div>
                               <div className="text-xs text-[var(--text-muted)]">{f.uploadedBy.name} · {fmtDate(f.at)} · {fmtSize(f.size)}{f.requestId ? " · по сбору" : ""}</div>
                             </button>
-                            <Button size="sm" variant="ghost" aria-label="Открыть" icon={<ExternalLink className="h-4 w-4" />} onClick={() => void openFile(f)} />
+                            {f.canEdit && <Button size="sm" variant="ghost" title="Редактировать" aria-label="Редактировать" icon={<FilePen className="h-4 w-4" />} onClick={() => void openFile(f, false, true)}><span className="hidden lg:inline">Редактировать</span></Button>}
                             <Button size="sm" variant="ghost" aria-label="Скачать" icon={<Download className="h-4 w-4" />} onClick={() => void openFile(f, true)} />
                             {(mine || folder?.rights.manage) && <Button size="sm" variant="ghost" aria-label="Переименовать" icon={<Pencil className="h-4 w-4" />} onClick={() => renameFile(f)} />}
                             {(mine || folder?.rights.manage) && <Button size="sm" variant="ghost" aria-label="В корзину" icon={<Trash2 className="h-4 w-4 text-rose-600" />} onClick={() => void deleteFile(f)} />}
@@ -209,6 +211,7 @@ export default function SchoolDocsPage() {
       )}
 
       {naming && <NameModal {...naming} onClose={() => setNaming(null)} />}
+      {viewing && <FileViewer key={viewing} api={api} fileId={viewing} focusComment={params.get("c")} startEditing={params.get("edit") === "1"} onClose={closeViewer} onChanged={() => void loadFolder()} />}
       {access && access.access && (
         <FolderAccessModal name={access.name} value={access.access} root={!access.parentId} staff={staff} positions={tree.positions || []} onClose={() => setAccess(null)} onSave={saveAccess} />
       )}
@@ -243,6 +246,7 @@ function SharedLine({ shared }: { shared: SharedWith }) {
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl bg-[var(--bg-surface-hover)] px-3 py-2 text-xs">
       {part("view", <Eye className="h-3.5 w-3.5 text-[var(--text-muted)]" />, "Видят", shared.view, "все сотрудники")}
       {part("upload", <Upload className="h-3.5 w-3.5 text-[var(--text-muted)]" />, "Загружают", shared.upload, "все сотрудники")}
+      {shared.edit !== undefined && part("edit", <FilePen className="h-3.5 w-3.5 text-[var(--text-muted)]" />, "Редактируют", shared.edit === null ? null : shared.edit.filter(n => !shared.managers.includes(n)), "все сотрудники")}
       {part("manage", <UserCog className="h-3.5 w-3.5 text-[var(--text-muted)]" />, "Управляют", shared.managers, "")}
       {shared.ownOnly && shared.upload !== null && shared.upload.length > shared.managers.length && <span className="text-[var(--text-muted)]">загружающие видят только свои файлы</span>}
       {!shared.managers.length && shared.upload !== null && !shared.upload.length && <span className="text-[var(--text-muted)]">загружает администрация</span>}
