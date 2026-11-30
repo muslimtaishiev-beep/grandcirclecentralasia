@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
-import { ChevronRight, ClipboardCheck, Download, ExternalLink, File, FileImage, FileSpreadsheet, FileText, Folder, FolderOpen, FolderPlus, Pencil, RotateCcw, Shield, Trash2, Upload } from "lucide-react";
+import { ChevronRight, ClipboardCheck, Download, Eye, ExternalLink, File as FileIcon, FileImage, FileSpreadsheet, FileText, Folder, FolderOpen, FolderPlus, Pencil, RotateCcw, Shield, Trash2, Upload, UserCog } from "lucide-react";
 import { Button, EmptyState, Modal, PageHeader, Spinner, Tabs, confirmDialog, input, toast, useUrlTab } from "../../../components/ui";
-import { fmtSize, type FolderAccess } from "../../../shared/schoolDocs";
-import { docsApi, uploadOne, type FileRow, type FolderRow } from "./docsApi";
+import { fmtSize, shortName, type FolderAccess } from "../../../shared/schoolDocs";
+import { docsApi, uploadOne, type FileRow, type FolderRow, type SharedWith } from "./docsApi";
 import FolderAccessModal from "./FolderAccessModal";
 import type { DocsStaff } from "./AudiencePicker";
 import RequestsTab from "./RequestsTab";
@@ -17,7 +17,7 @@ type Tree = Awaited<ReturnType<ReturnType<typeof docsApi>["tree"]>>;
 type Content = Awaited<ReturnType<ReturnType<typeof docsApi>["folder"]>>;
 
 const fmtDate = (ms: number) => new Date(ms).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
-const iconOf = (type: string) => (type.startsWith("image/") ? FileImage : /sheet|excel|csv/.test(type) ? FileSpreadsheet : /pdf|word|document|text|rtf/.test(type) ? FileText : File);
+const iconOf = (type: string) => (type.startsWith("image/") ? FileImage : /sheet|excel|csv/.test(type) ? FileSpreadsheet : /pdf|word|document|text|rtf/.test(type) ? FileText : FileIcon);
 
 export default function SchoolDocsPage() {
   const { activeTenant } = useOutletContext<any>();
@@ -45,6 +45,20 @@ export default function SchoolDocsPage() {
   const [uploads, setUploads] = useState<{ name: string; done: number; size: number; error?: string }[]>([]);
   const [drag, setDrag] = useState(false);
   const pick = useRef<HTMLInputElement>(null);
+  // Вставка файлов из буфера (⌘V / Ctrl+V): скопированные в проводнике файлы и скриншоты.
+  const uploadRef = useRef<(files: File[]) => void>(() => {});
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.closest("input, textarea, [contenteditable=true]") || el.closest("[role=dialog]"))) return;
+      const files = [...(e.clipboardData?.files || [])];
+      if (!files.length) return;
+      e.preventDefault();
+      uploadRef.current(files.map(pastedName));
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, []);
 
   if (error) return <EmptyState title={error} />;
   if (!tree) return <Spinner />;
@@ -77,6 +91,11 @@ export default function SchoolDocsPage() {
     if (ok) toast.success(`Загружено: ${ok}`);
     await loadFolder();
     setUploads(u => u.filter(x => x.error));
+  };
+  uploadRef.current = files => {
+    if (tab !== "folders" || !folder) return;
+    if (!folder.rights.upload) { toast.error("В эту папку вам нельзя загружать"); return; }
+    void upload(files);
   };
   const openFile = async (f: FileRow, download = false) => {
     // Окно открываем сразу (иначе браузер сочтёт его всплывающим), адрес подставляем после ответа.
@@ -121,13 +140,14 @@ export default function SchoolDocsPage() {
                 {(content?.path || []).map(p => <span key={p.id} className="flex items-center gap-1"><ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" /><button type="button" className={p.id === cur ? "font-semibold text-[var(--text-main)]" : "text-[var(--text-muted)] hover:text-[var(--text-main)]"} onClick={() => open(p.id)}>{p.name}</button></span>)}
               </nav>
               {canCreate && <Button size="sm" icon={<FolderPlus className="h-4 w-4" />} onClick={createFolder}>Папка</Button>}
-              {folder?.rights.upload && <Button size="sm" variant="primary" icon={<Upload className="h-4 w-4" />} onClick={() => pick.current?.click()}>Загрузить</Button>}
+              {folder?.rights.upload && <Button size="sm" variant="primary" title="Или вставьте файлы: ⌘V / Ctrl+V" icon={<Upload className="h-4 w-4" />} onClick={() => pick.current?.click()}>Загрузить</Button>}
               {folder?.rights.manage && <Button size="sm" icon={<ClipboardCheck className="h-4 w-4" />} onClick={() => { const p = new URLSearchParams(params); p.set("tab", "requests"); p.set("new", "1"); setParams(p); }}>Собрать документы</Button>}
               {folder?.rights.manage && <Button size="sm" icon={<Shield className="h-4 w-4" />} onClick={() => setAccess(folder)}>Доступ</Button>}
               {folder?.rights.manage && <Button size="sm" variant="ghost" aria-label="Переименовать" icon={<Pencil className="h-4 w-4" />} onClick={() => renameFolder(folder)} />}
               {folder?.rights.manage && <Button size="sm" variant="ghost" aria-label="В корзину" icon={<Trash2 className="h-4 w-4 text-rose-600" />} onClick={() => void deleteFolder(folder)} />}
               <input ref={pick} type="file" multiple className="hidden" onChange={e => { if (e.target.files?.length) void upload(e.target.files); e.target.value = ""; }} />
             </div>
+            {folder && content?.shared && <SharedLine shared={content.shared} />}
 
             {uploads.length > 0 && (
               <div className="mb-3 space-y-1.5 rounded-xl border border-[var(--border-color)] p-2.5 text-sm">
@@ -146,7 +166,7 @@ export default function SchoolDocsPage() {
               const files = folder ? content?.files || [] : [];
               if (cur && !content) return <Spinner />;
               if (!subs.length && !files.length) return (
-                <EmptyState icon={<FolderOpen />} title={folder ? (folder.rights.upload ? "Пусто — перетащите файлы сюда" : "Пусто") : canCreate ? "Создайте первую папку" : "Вам пока не открыли ни одной папки"}
+                <EmptyState icon={<FolderOpen />} title={folder ? (folder.rights.upload ? "Пусто — перетащите или вставьте файлы (⌘V)" : "Пусто") : canCreate ? "Создайте первую папку" : "Вам пока не открыли ни одной папки"}
                   action={!folder && canCreate ? <Button variant="primary" icon={<FolderPlus className="h-4 w-4" />} onClick={createFolder}>Папка</Button> : undefined} />
               );
               return (
@@ -196,6 +216,40 @@ export default function SchoolDocsPage() {
   );
 }
 
+/** Скриншот из буфера приходит как «image.png» — даём понятное имя с датой. */
+function pastedName(f: File): File {
+  if (!/^image\.(png|jpe?g|gif|webp)$/i.test(f.name)) return f;
+  const d = new Date(); const p = (n: number) => String(n).padStart(2, "0");
+  return new File([f], `Вставка ${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.${f.name.split(".").pop()}`, { type: f.type });
+}
+
+/** Кому открыта папка — одной строкой, длинные списки раскрываются. */
+function SharedLine({ shared }: { shared: SharedWith }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const part = (key: string, icon: React.ReactNode, label: string, names: string[] | null, allText: string) => {
+    if (names && !names.length) return null;
+    const list = names ? names.map(shortName) : null;
+    const many = !!list && list.length > 3;
+    return (
+      <span key={key} className="inline-flex flex-wrap items-center gap-1">
+        {icon}<span className="text-[var(--text-muted)]">{label}:</span>
+        {!list ? <span className="font-medium text-[var(--text-main)]">{allText}</span>
+          : many && open !== key ? <button type="button" className="font-medium text-[var(--text-main)] underline decoration-dotted underline-offset-2" onClick={() => setOpen(key)}>{list.slice(0, 2).join(", ")} и ещё {list.length - 2}</button>
+          : <span className="font-medium text-[var(--text-main)]">{list.join(", ")}</span>}
+      </span>
+    );
+  };
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl bg-[var(--bg-surface-hover)] px-3 py-2 text-xs">
+      {part("view", <Eye className="h-3.5 w-3.5 text-[var(--text-muted)]" />, "Видят", shared.view, "все сотрудники")}
+      {part("upload", <Upload className="h-3.5 w-3.5 text-[var(--text-muted)]" />, "Загружают", shared.upload, "все сотрудники")}
+      {part("manage", <UserCog className="h-3.5 w-3.5 text-[var(--text-muted)]" />, "Управляют", shared.managers, "")}
+      {shared.ownOnly && shared.upload !== null && shared.upload.length > shared.managers.length && <span className="text-[var(--text-muted)]">загружающие видят только свои файлы</span>}
+      {!shared.managers.length && shared.upload !== null && !shared.upload.length && <span className="text-[var(--text-muted)]">загружает администрация</span>}
+    </div>
+  );
+}
+
 function TreeLevel({ all, parent, cur, open, depth }: { all: FolderRow[]; parent: string | null; cur: string; open: (id: string) => void; depth: number }) {
   const kids = all.filter(f => f.parentId === parent);
   if (!kids.length || depth > 8) return null;
@@ -240,7 +294,7 @@ function TrashTab({ api, onRestored }: { api: ReturnType<typeof docsApi>; onRest
         <div key={f.id} className="flex items-center gap-2 py-1.5 text-sm"><Folder className="h-4 w-4 text-amber-500" /><span className="flex-1 truncate">{f.path ? `${f.path} / ` : ""}{f.name}</span><span className="text-xs text-[var(--text-muted)]">{fmtDate(f.deletedAt)}</span><Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => void restore("folder", f.id)}>Вернуть</Button></div>
       ))}
       {d.files.map(f => (
-        <div key={f.id} className="flex items-center gap-2 py-1.5 text-sm"><File className="h-4 w-4 text-[var(--text-muted)]" /><span className="flex-1 truncate">{f.name}<span className="ml-1 text-xs text-[var(--text-muted)]">{f.folderName}</span></span><span className="text-xs text-[var(--text-muted)]">{fmtDate(f.deletedAt)}</span><Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => void restore("file", f.id)}>Вернуть</Button></div>
+        <div key={f.id} className="flex items-center gap-2 py-1.5 text-sm"><FileIcon className="h-4 w-4 text-[var(--text-muted)]" /><span className="flex-1 truncate">{f.name}<span className="ml-1 text-xs text-[var(--text-muted)]">{f.folderName}</span></span><span className="text-xs text-[var(--text-muted)]">{fmtDate(f.deletedAt)}</span><Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => void restore("file", f.id)}>Вернуть</Button></div>
       ))}
     </div>
   );

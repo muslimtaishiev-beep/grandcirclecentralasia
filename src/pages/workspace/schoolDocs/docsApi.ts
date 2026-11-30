@@ -6,7 +6,7 @@ import type { DocsStaff } from "./AudiencePicker";
 /** /api/school-docs/<организация> */
 export const docsApi = (t: string) => ({
   tree: () => apiCall<{ folders: FolderRow[]; me: { uid: string; name: string; manageAll: boolean }; staff?: DocsStaff[]; positions?: { id: string; name: string }[]; usage?: { used: number; quota: number } }>(`/api/school-docs/${t}`),
-  folder: (id: string) => apiCall<{ folder: FolderRow; path: { id: string; name: string }[]; folders: FolderRow[]; files: FileRow[] }>(`/api/school-docs/${t}/folders/${id}`),
+  folder: (id: string) => apiCall<{ folder: FolderRow; path: { id: string; name: string }[]; folders: FolderRow[]; files: FileRow[]; shared?: SharedWith }>(`/api/school-docs/${t}/folders/${id}`),
   createFolder: (name: string, parentId: string | null) => post<{ id: string }>(`/api/school-docs/${t}/folders`, { name, parentId }),
   updateFolder: (id: string, patch: { name?: string; parentId?: string | null; access?: FolderAccess }) => put(`/api/school-docs/${t}/folders/${id}`, patch),
   deleteFolder: (id: string) => del(`/api/school-docs/${t}/folders/${id}`),
@@ -68,3 +68,6 @@ export interface RequestDetail {
   stats?: RequestStats;
   audienceText?: string;
 }
+
+/** Кому открыта папка: null — «все сотрудники». */
+export interface SharedWith { managers: string[]; upload: string[] | null; view: string[] | null; ownOnly: boolean }

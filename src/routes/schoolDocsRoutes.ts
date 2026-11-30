@@ -14,7 +14,7 @@ import {
   MAX_RECIPIENTS, STATUS_TEXT, audienceEmpty, audienceMembers, describeAudience, isComplete, itemsFor, requestStats, sanitizeRequestInput, shortName, submitStatus,
   type DocRequest, type Submission,
   CHILD_ACCESS, FILE_TYPES, ROOT_ACCESS, TENANT_QUOTA, cleanFileName, extOf, fileProblem, folderPath, folderRights, fmtSize,
-  sanitizeAccess, staffLite, type DocFile, type DocFolder, type FolderRights, type StaffLite,
+  effectiveAccess, inAudience, sanitizeAccess, staffLite, type Audience, type DocFile, type DocFolder, type FolderRights, type StaffLite,
 } from "../shared/schoolDocs.js";
 
 /**
@@ -116,6 +116,25 @@ router.get("/:t", ...guard, async (req: any, res: any) => {
   } catch (e) { return oops(res, e); }
 });
 
+/**
+ * Кому открыта папка — видно всем, кто её открыл: кто управляет, кто
+ * загружает, кто видит. «Все» — одним словом, иначе — поимённо.
+ */
+export function sharedWith(f: DocFolder, byId: Map<string, DocFolder>, staff: StaffLite[]) {
+  const a = effectiveAccess(f, byId);
+  const managerIds = new Set(folderPath(f, byId).flatMap(p => p.access.managers));
+  const name = new Map(staff.map(s => [s.uid, s.name]));
+  const managers = [...managerIds].map(u => name.get(u)).filter((n): n is string => !!n);
+  const people = (pred: (s: StaffLite) => boolean) => staff.filter(s => !s.full && (managerIds.has(s.uid) || pred(s))).map(s => s.name);
+  const everyone = (x: Audience) => x.all && !x.exclude.length;
+  return {
+    managers,
+    upload: everyone(a.upload) ? null : people(s => inAudience(a.upload, s)),
+    view: everyone(a.view) || everyone(a.upload) ? null : people(s => inAudience(a.upload, s) || inAudience(a.view, s)),
+    ownOnly: a.ownOnly,
+  };
+}
+
 /** Содержимое папки: подпапки и файлы, которые видит вызывающий. */
 router.get("/:t/folders/:id", ...guard, async (req: any, res: any) => {
   try {
@@ -128,7 +147,7 @@ router.get("/:t/folders/:id", ...guard, async (req: any, res: any) => {
     const files = (await col(x.t, "doc_files").where("folderId", "==", f.id).get()).docs.map(d => ({ ...(d.data() as DocFile), id: d.id }))
       .filter(file => file.status === "ready" && !file.deletedAt && fileVisible(file, r, x.c)).sort((a, b) => b.at - a.at);
     const children = [...byId.values()].filter(c => c.parentId === f.id && !c.deletedAt).map(c => ({ c, cr: rightsIn(c, byId, x.c) })).filter(o => o.cr.see).map(o => folderView(o.c, o.cr)).sort((a, b) => a.name.localeCompare(b.name, "ru"));
-    return res.json({ success: true, folder: folderView(f, r), path: folderPath(f, byId).map(p => ({ id: p.id, name: p.name })), folders: children, files: files.map(fileView) });
+    return res.json({ success: true, folder: folderView(f, r), path: folderPath(f, byId).map(p => ({ id: p.id, name: p.name })), folders: children, files: files.map(fileView), shared: sharedWith(f, byId, x.staff) });
   } catch (e) { return oops(res, e); }
 });
 
