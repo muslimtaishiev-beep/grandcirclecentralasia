@@ -1,380 +1,289 @@
-import React, { useState, useRef } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
+import type { Editor, JSONContent } from '@tiptap/core';
+import { Check, Loader2, Lock, MessageSquare, Pencil, X } from 'lucide-react';
 import { resolveLegalProfile } from '../../../shared/legal';
-import { useOutletContext, useParams, useNavigate } from 'react-router-dom';
-import { useDocumentEditor } from '../../../hooks/collab/useDocumentEditor';
-import DocEditorToolbar from './components/DocEditorToolbar';
-import DocExportModal from './components/DocExportModal';
-import { DocBlockType, DocBlock, DocAccessLevel, UserDocRole } from '../../../types/collab';
 import { useAuth } from '../../../contexts/AuthContext';
 import { documentService } from '../../../services/collab/documentService';
-import { Lock } from 'lucide-react';
-import { confirmDialog, toast } from '../../../components/ui';
+import { blocksToHtml } from '../../../services/collab/blocksHtml';
 import { useWorkspaceAccess } from '../../../hooks/collab/useWorkspaceAccess';
-import { cleanDocHtml } from '../../../lib/docHtml';
+import { apiCall, del, post } from '../../../lib/eduApi';
+import { Spinner, confirmDialog, toast } from '../../../components/ui';
+import CommentsPanel from '../../../components/editor/CommentsPanel';
+import type { CommentAnchor, CommentType, DocComment } from '../../../shared/docComments';
+import type { DocAccessLevel, UserDocRole, WorkspaceDocument } from '../../../types/collab';
+import DocEditorToolbar from './components/DocEditorToolbar';
+
+const RichEditor = lazy(() => import('../../../components/editor/RichEditor'));
+
+/**
+ * Документ раздела «Документы» — в том же редакторе, что и файлы «Документов
+ * школы»: просмотр с комментариями, «Редактировать» внизу справа (правит
+ * один человек), шаблоны, печать и подпись организации, Word и PDF.
+ * Старые документы (блоки) открываются переведёнными — при первой правке
+ * сохраняются уже в новом виде.
+ */
+const newSession = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+const MAX_DOC = 900_000; // документ в базе — до 1 МБ
+type Status = '' | 'saving' | 'saved' | 'error';
+
+function plainText(json: JSONContent): string {
+  const out: string[] = [];
+  const line = (n: JSONContent): string => (n.content || []).map(c => (c.type === 'text' ? c.text || '' : c.type === 'hardBreak' ? ' ' : line(c))).join('');
+  const walk = (ns?: JSONContent[]) => (ns || []).forEach(n => { if (n.type === 'paragraph' || n.type === 'heading') out.push(line(n)); else walk(n.content); });
+  walk(json.content);
+  return out.join('\n');
+}
 
 export default function DocumentEditorPage() {
   const { activeTenant } = useOutletContext<{ activeTenant: any }>();
+  const t = String(activeTenant?.id || '');
   const { id: docId } = useParams();
+  const [params] = useSearchParams();
   const { user } = useAuth();
-  const { 
-    doc, 
-    loading, 
-    saving, 
-    saveError,
-    activeBlockId, 
-    setActiveBlockId, 
-    updateTitle, 
-    updateBlock, 
-    updateBlockStyle,
-    updateActiveBlockStyle,
-    toggleCheck, 
-    addBlockAfter, 
-    deleteBlock, 
-    changeBlockType,
-    undo,
-    redo,
-    replaceBlocks,
-    deleteDoc 
-  } = useDocumentEditor(activeTenant?.id, docId === 'new' ? undefined : docId);
-  const access = useWorkspaceAccess(activeTenant?.id);
-
-  const [exportOpen, setExportOpen] = useState(false);
-  const [selectedFont, setSelectedFont] = useState('Verdana');
-  const [fontSize, setFontSize] = useState(11);
-  const [showRuler, setShowRuler] = useState(true);
-  const [zoomLevel, setZoomLevel] = useState(100);
   const navigate = useNavigate();
-  const editorRef = useRef<HTMLDivElement>(null);
+  const access = useWorkspaceAccess(t);
+  const [doc, setDoc] = useState<WorkspaceDocument | null | undefined>(undefined);
+  const [mode, setMode] = useState<'view' | 'edit'>('view');
+  const [status, setStatus] = useState<Status>('');
+  const [zoom, setZoom] = useState(100);
+  const [comments, setComments] = useState<DocComment[]>([]);
+  const [active, setActive] = useState<string | null>(params.get('c'));
+  const [lost, setLost] = useState<Set<string>>(new Set());
+  const [panel, setPanel] = useState(false);
+  const editor = useRef<Editor | null>(null);
+  const [text, setText] = useState('');
 
-  // /docs/new — создать документ и открыть его.
-  React.useEffect(() => {
-    if (docId !== 'new' || !activeTenant?.id || !user) return;
+  // /docs/new — создать документ и открыть его сразу в правке.
+  useEffect(() => {
+    if (docId !== 'new' || !t || !user) return;
     let alive = true;
-    documentService.createDocument(activeTenant.id, user.uid, user.displayName || user.email?.split('@')[0] || 'Сотрудник')
-      .then(id => { if (alive) navigate(`/workspace/${activeTenant.id}/docs/${id}`, { replace: true }); })
-      .catch(() => { toast.error('Не удалось создать документ'); if (alive) navigate(`/workspace/${activeTenant.id}/docs`, { replace: true }); });
+    documentService.createDocument(t, user.uid, user.displayName || user.email?.split('@')[0] || 'Сотрудник')
+      .then(id => { if (alive) navigate(`/workspace/${t}/docs/${id}?edit=1`, { replace: true }); })
+      .catch(() => { toast.error('Не удалось создать документ'); if (alive) navigate(`/workspace/${t}/docs`, { replace: true }); });
     return () => { alive = false; };
-  }, [docId, activeTenant?.id, user?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [docId, t, user?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (loading || docId === 'new') {
-    return (
-      <div className="h-screen flex items-center justify-center bg-[#f8f9fa]">
-        <div className="flex items-center gap-3 text-slate-500 font-medium">
-          <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
-          <span>Загрузка…</span>
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (!t || !docId || docId === 'new') return;
+    return documentService.subscribeToDocument(t, docId, d => setDoc(d));
+  }, [t, docId]);
 
-  if (!doc) {
-    return (
-      <div className="h-screen flex items-center justify-center bg-[#f8f9fa] p-8">
-        <div className="bg-white p-8 rounded-2xl shadow-xl border border-slate-200 text-center max-w-md w-full space-y-4">
-          <div className="text-red-500 font-bold text-lg">Документ не найден</div>
-          <p className="text-slate-600 text-sm">Документ удален или у вас недостаточно прав для просмотра.</p>
-          <button 
-            onClick={() => navigate(`/workspace/${activeTenant?.id}/docs`)}
-            className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-md transition cursor-pointer"
-          >
-            ← Вернуться к списку документов
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const loadComments = useCallback(async () => {
+    if (!t || !docId || docId === 'new') return;
+    try { setComments((await apiCall<{ comments: DocComment[] }>(`/api/doc-comments/${t}/doc/${docId}`)).comments); } catch { /* нет доступа — без комментариев */ }
+  }, [t, docId]);
+  useEffect(() => { void loadComments(); const iv = setInterval(() => void loadComments(), 20_000); return () => clearInterval(iv); }, [loadComments]);
 
-  const isAuthor = Boolean(user && doc.authorStaffId === user.uid);
-  // Как в правилах базы: видит и правит всё тот, у кого «Управление сотрудниками».
+  // Права — как в правилах базы.
+  const role = useMemo<'editor' | 'viewer' | 'none'>(() => {
+    if (!doc || !user) return 'none';
+    if (doc.authorStaffId === user.uid || access.can('team:manage')) return 'editor';
+    if (doc.accessLevel === 'company_edit') return 'editor';
+    if (doc.accessLevel === 'company_view') return 'viewer';
+    if (doc.accessLevel === 'specific_users' && doc.permissionsMap?.[user.uid]) return doc.permissionsMap[user.uid] === 'editor' ? 'editor' : 'viewer';
+    return 'none';
+  }, [doc, user, access]);
+  const isAuthor = !!doc && !!user && doc.authorStaffId === user.uid;
   const isFullAdmin = access.can('team:manage');
-  
-  let userRole: 'editor' | 'viewer' | 'none' = 'none';
-  if (isAuthor || isFullAdmin) {
-    userRole = 'editor';
-  } else {
-    const level = doc.accessLevel;
-    if (level === 'company_edit') userRole = 'editor';
-    else if (level === 'company_view') userRole = 'viewer';
-    else if (level === 'specific_users' && user?.uid && doc.permissionsMap?.[user.uid]) {
-      const assigned = doc.permissionsMap[user.uid];
-      userRole = assigned === 'editor' ? 'editor' : 'viewer';
-    } else {
-      userRole = 'none';
-    }
-  }
+  const me = useMemo(() => (user ? { uid: user.uid, name: user.displayName || user.email?.split('@')[0] || 'Сотрудник' } : null), [user]);
 
-  if (userRole === 'none') {
-    return (
-      <div className="h-screen flex items-center justify-center bg-[#f8f9fa] p-8">
-        <div className="bg-white p-8 rounded-3xl shadow-2xl border border-slate-200 text-center max-w-md w-full space-y-4">
-          <div className="w-14 h-14 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-2">
-            <Lock className="w-7 h-7" />
-          </div>
-          <h2 className="text-xl font-black text-slate-900">Доступ ограничен автором</h2>
-          <p className="text-slate-600 text-xs leading-relaxed">
-            Автор документа (<strong>{doc.authorName || 'Сотрудник'}</strong>) установил приватный уровень доступа. У вас нет прав на просмотр этого файла.
-          </p>
-          <button 
-            onClick={() => navigate(`/workspace/${activeTenant?.id}/docs`)}
-            className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs shadow-md transition cursor-pointer"
-          >
-            ← Вернуться к списку документов
-          </button>
-        </div>
-      </div>
-    );
-  }
+  // Содержимое для редактора: новое (JSON) или переведённое из блоков.
+  // Пока я правлю — своё не перечитываем; в просмотре — обновляется за другими.
+  const [shown, setShown] = useState<{ key: string; value: JSONContent | string } | null>(null);
+  useEffect(() => {
+    if (!doc || mode === 'edit') return;
+    const value = doc.content ? (doc.content as JSONContent) : blocksToHtml(doc.blocks || []);
+    setShown(prev => (prev && prev.key === `${doc.id}-${doc.updatedAt}` ? prev : { key: `${doc.id}-${doc.updatedAt}`, value }));
+  }, [doc, mode]);
 
-  const activeBlock = doc.blocks.find(b => b.id === activeBlockId) || (doc.blocks.length > 0 ? doc.blocks[0] : null);
+  // ── Правка ──
+  const sess = useRef('');
+  const latest = useRef<JSONContent | null>(null);
+  const dirty = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chain = useRef<Promise<void>>(Promise.resolve());
 
-  const handleDeleteDoc = async () => {
+  const flush = useCallback(() => {
+    chain.current = chain.current.then(async () => {
+      if (!sess.current || !dirty.current || !latest.current || !me) return;
+      const json = latest.current; dirty.current = false;
+      if (JSON.stringify(json).length > MAX_DOC) { setStatus('error'); toast.error('Документ слишком большой — уменьшите или уберите картинки'); return; }
+      setStatus('saving');
+      try { await documentService.saveContent(t, docId!, json, plainText(json), me.uid, sess.current); setStatus(dirty.current ? 'saving' : 'saved'); }
+      catch (e: any) {
+        if (e?.code === 'lease-lost') { toast.error('Правку перехватили или она истекла'); sess.current = ''; setMode('view'); setStatus(''); return; }
+        dirty.current = true; setStatus('error');
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => void flush(), 5000);
+      }
+    });
+    return chain.current;
+  }, [t, docId, me]);
+
+  const onChange = useCallback((json: JSONContent) => {
+    setText(plainText(json));
+    if (!sess.current) return;
+    latest.current = json; dirty.current = true; setStatus('saving');
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => void flush(), 1500);
+  }, [flush]);
+
+  const startEdit = useCallback(async () => {
+    if (!doc || !me) return false;
+    const s = newSession();
+    try {
+      const r = await documentService.lease(t, doc.id, me, s);
+      if ("holder" in r) { toast.error(`Сейчас редактирует ${r.holder}`); return false; }
+      sess.current = s; setMode('edit'); setStatus('');
+      return true;
+    } catch (e: any) { toast.error(e?.code === 'permission-denied' ? 'Этот документ вам можно только читать' : 'Не получилось начать правку'); return false; }
+  }, [doc, me, t]);
+
+  const finish = useCallback(async () => {
+    if (timer.current) clearTimeout(timer.current);
+    await flush();
+    const s = sess.current; sess.current = '';
+    if (s && doc && me) await documentService.lease(t, doc.id, me, s, true).catch(() => {});
+    setMode('view'); setStatus('');
+  }, [flush, doc, me, t]);
+
+  useEffect(() => {
+    if (mode !== 'edit' || !doc || !me) return;
+    const iv = setInterval(() => { if (sess.current) documentService.lease(t, doc.id, me, sess.current).then(r => { if ("holder" in r) { toast.error(`Правку забрал(а) ${r.holder}`); sess.current = ''; setMode('view'); } }).catch(() => {}); }, 30_000);
+    const warn = (e: BeforeUnloadEvent) => { if (dirty.current) { e.preventDefault(); e.returnValue = ''; } };
+    window.addEventListener('beforeunload', warn);
+    return () => { clearInterval(iv); window.removeEventListener('beforeunload', warn); };
+  }, [mode, doc?.id, me?.uid, t]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Новый документ открывается сразу в правке.
+  const autoStarted = useRef(false);
+  useEffect(() => { if (params.get('edit') === '1' && doc && role === 'editor' && !autoStarted.current) { autoStarted.current = true; void startEdit(); } }, [params, doc, role, startEdit]);
+
+  // Уходим со страницы в правке — отдаём её.
+  const finishRef = useRef(finish); finishRef.current = finish;
+  useEffect(() => () => { if (sess.current) void finishRef.current(); }, []);
+
+  // ── Действия ──
+  const insertImage = async (src: string) => {
+    if (mode !== 'edit' && !(await startEdit())) return;
+    setTimeout(() => editor.current?.chain().focus().setImage({ src }).run(), 50);
+  };
+  const loadTemplate = async (html: string) => {
+    if (mode !== 'edit' && !(await startEdit())) return;
+    setTimeout(() => editor.current?.commands.setContent(html, { emitUpdate: true }), 50);
+  };
+  const exportAs = async (format: 'pdf' | 'markdown' | 'docx' = 'pdf') => {
+    if (!doc) return;
+    const json = editor.current?.getJSON();
+    if (format === 'pdf') { window.print(); return; }
+    let blob: Blob;
+    if (format === 'docx') { const { docToDocx } = await import('../../../components/editor/docxIO'); blob = await docToDocx(json || { type: 'doc', content: [] }); }
+    else blob = new Blob([`# ${doc.title}\n\n${json ? plainText(json) : ''}`], { type: 'text/markdown' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `${doc.title || 'Документ'}.${format === 'docx' ? 'docx' : 'md'}`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  const deleteDoc = async () => {
+    if (!doc) return;
     if (!(await confirmDialog({ title: `Удалить документ «${doc.title}»?`, confirmLabel: 'Удалить', danger: true }))) return;
     try {
-      await deleteDoc();
-      navigate(`/workspace/${activeTenant?.id}/docs`);
-    } catch (e: any) {
-      toast.error(e?.code === 'permission-denied' ? 'Удалить может автор или администратор' : 'Не удалось удалить');
-    }
+      await del(`/api/doc-comments/${t}/doc/${doc.id}`).catch(() => {});
+      await documentService.deleteDocument(t, doc.id);
+      navigate(`/workspace/${t}/docs`);
+    } catch (e: any) { toast.error(e?.code === 'permission-denied' ? 'Удалить может автор или администратор' : 'Не удалось удалить'); }
+  };
+  const updateAccess = async (level: DocAccessLevel, map: Record<string, UserDocRole>) => {
+    if (!doc || !user) return;
+    try { await documentService.updateAccessControl(t, doc.id, level, map, user.uid); toast.success('Доступ сохранён'); }
+    catch (e: any) { toast.error(e?.code === 'permission-denied' ? 'Менять доступ может автор или администратор' : 'Доступ не сохранён'); }
   };
 
-  const handleUpdateAccess = async (newLevel: DocAccessLevel, newMap: Record<string, UserDocRole>) => {
-    if (!activeTenant?.id || !user?.uid) return;
-    try {
-      await documentService.updateAccessControl(activeTenant.id, doc.id, newLevel, newMap, user.uid);
-      toast.success('Доступ сохранён');
-    } catch (e: any) {
-      toast.error(e?.code === 'permission-denied' ? 'Менять доступ может автор или администратор' : 'Доступ не сохранён');
-    }
+  const addComment = async (anchor: CommentAnchor | null, type: CommentType, body: string) => {
+    try { const { comment } = await post<{ comment: DocComment }>(`/api/doc-comments/${t}/doc/${docId}`, { anchor, type, text: body }); setComments(c => [...c, comment]); setActive(comment.id); setPanel(true); return true; }
+    catch (e: any) { toast.error(e.message); return false; }
   };
+  const swap = (c: DocComment) => setComments(list => list.map(x => (x.id === c.id ? c : x)));
+  const marked = useMemo(() => comments.map(c => ({ id: c.id, anchor: c.anchor, type: c.type, resolved: c.resolved })), [comments]);
 
-  const handleExport = (format: 'pdf' | 'markdown' = 'pdf') => {
-    setExportOpen(false);
-    if (format === 'pdf') {
-      window.print();
-    } else {
-      let md = `# ${doc.title}\n\n`;
-      doc.blocks.forEach(b => {
-        const text = b.content ? cleanDocHtml(b.content).replace(/<[^>]*>/g, '') : '';
-        if (b.type === 'heading_1') md += `# ${text}\n\n`;
-        else if (b.type === 'heading_2') md += `## ${text}\n\n`;
-        else if (b.type === 'heading_3') md += `### ${text}\n\n`;
-        else if (b.type === 'bullet_list') md += `- ${text}\n`;
-        else if (b.type === 'numbered_list') md += `1. ${text}\n`;
-        else if (b.type === 'todo_list') md += `- [${b.checked ? 'x' : ' '}] ${text}\n`;
-        else if (b.type === 'quote') md += `> ${text}\n\n`;
-        else if (b.type === 'code_block') md += `\`\`\`\n${text}\n\`\`\`\n\n`;
-        else if (b.type === 'image') md += `![Изображение](${b.imageUrl || text})\n\n`;
-        else if (b.type === 'divider') md += `---\n\n`;
-        else md += `${text}\n\n`;
-      });
-      const blob = new Blob([md], { type: 'text/markdown' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${doc.title}.md`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, blockId: string, index: number, type: DocBlockType) => {
-    if (userRole === 'viewer') return;
-    const target = e.target as HTMLDivElement;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      addBlockAfter(blockId, type === 'bullet_list' || type === 'numbered_list' || type === 'todo_list' ? type : 'paragraph');
-    } else if (e.key === 'Backspace' && (target.innerText.trim() === '' || target.innerHTML === '<br>')) {
-      e.preventDefault();
-      deleteBlock(blockId);
-    }
-  };
-
-  const renderBlock = (b: DocBlock, index: number) => {
-    if (b.type === 'divider') {
-      return (
-        <div key={b.id} className="py-4 cursor-pointer hover:bg-slate-50 group" onClick={() => userRole === 'editor' && deleteBlock(b.id)}>
-          <hr className="border-slate-300 group-hover:border-red-500 transition" />
-        </div>
-      );
-    }
-
-    if (b.type === 'image') {
-      const imgSrc = b.imageUrl || b.content || 'https://images.unsplash.com/photo-1542435503-956c469947f6?w=800';
-      return (
-        <div key={b.id} className="my-4 cursor-pointer group relative" onClick={() => setActiveBlockId(b.id)}>
-          <img src={imgSrc} alt="" className="max-w-full rounded-lg shadow-md border border-slate-200" />
-          {userRole === 'editor' && <button onClick={() => deleteBlock(b.id)} className="absolute top-2 right-2 px-2 py-1 bg-red-600 text-white rounded text-xs opacity-0 group-hover:opacity-100 transition">Удалить картинку</button>}
-        </div>
-      );
-    }
-
-    const fontStyle: React.CSSProperties = {
-      fontFamily: b.fontFamily || selectedFont,
-      fontSize: `${(b.fontSizePx || fontSize) + (b.type === 'heading_1' ? 12 : b.type === 'heading_2' ? 6 : b.type === 'heading_3' ? 3 : 0)}px`,
-      textAlign: b.align || 'left',
-      color: b.textColor || '#0f172a',
-      backgroundColor: b.bgColor || 'transparent'
-    };
-
-    let style = "";
-    if (b.type === 'heading_1') style = "text-3xl font-bold mb-4";
-    else if (b.type === 'heading_2') style = "text-2xl font-bold mt-6 mb-3";
-    else if (b.type === 'heading_3') style = "text-xl font-bold mt-4 mb-2";
-    else if (b.type === 'paragraph') style = "leading-relaxed mb-2";
-    else if (b.type === 'quote') style = "text-base italic border-l-4 border-blue-600 pl-4 py-1 my-4 bg-blue-50/40 rounded-r";
-    else if (b.type === 'code_block') style = "font-mono text-sm bg-slate-900 text-slate-100 p-4 rounded-xl my-4";
-    else if (b.type === 'bullet_list' || b.type === 'numbered_list' || b.type === 'todo_list') style = "leading-relaxed mb-1";
-
+  if (docId === 'new' || doc === undefined) return <div className="flex h-[60vh] items-center justify-center"><Spinner /></div>;
+  if (!doc || role === 'none') {
     return (
-      <div key={b.id} className={`flex items-start gap-2 group ${b.type.includes('list') ? 'ml-6' : ''}`}>
-        {b.type === 'bullet_list' && <span className="mt-2 w-2 h-2 rounded-full bg-slate-600 shrink-0"></span>}
-        {b.type === 'numbered_list' && <span className="text-slate-600 font-bold shrink-0 min-w-[20px]">{index}.</span>}
-        {b.type === 'todo_list' && (
-          <input 
-            type="checkbox" 
-            checked={b.checked} 
-            disabled={userRole === 'viewer'}
-            onChange={() => userRole === 'editor' && toggleCheck(b.id)}
-            className="mt-1.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-          />
-        )}
-
-        <EditableBlock
-          id={`block-${b.id}`}
-          editable={userRole === 'editor'}
-          html={b.content || ''}
-          onFocus={() => setActiveBlockId(b.id)}
-          onInput={(html) => userRole === 'editor' && updateBlock(b.id, html)}
-          onKeyDown={(e) => handleKeyDown(e, b.id, index, b.type)}
-          style={fontStyle}
-          className={`w-full bg-transparent focus:outline-none min-h-[1.5em] text-slate-900 outline-none ${style} ${b.checked ? 'line-through opacity-50' : ''}`}
-        />
+      <div className="flex h-[70vh] items-center justify-center p-8">
+        <div className="w-full max-w-md space-y-4 rounded-3xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-8 text-center">
+          <Lock className="mx-auto h-8 w-8 text-amber-500" />
+          <h2 className="text-lg font-bold text-[var(--text-main)]">{doc ? 'Доступ ограничен автором' : 'Документ не найден'}</h2>
+          <button onClick={() => navigate(`/workspace/${t}/docs`)} className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-white">← К документам</button>
+        </div>
       </div>
     );
-  };
+  }
 
-  // Через общий поток правок: слияние с коллегами, подтверждение записи, отмена шаблона по Cmd+Z.
-  const handleLoadTemplate = (templateBlocks: DocBlock[]) => {
-    if (userRole !== 'editor') return;
-    replaceBlocks(templateBlocks);
-  };
+  const other = doc.editing && doc.editing.until > Date.now() && doc.editing.uid !== user?.uid ? doc.editing : null;
+  const moderate = isAuthor || isFullAdmin;
+  const openCount = comments.filter(c => !c.resolved).length;
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] flex flex-col bg-[#f8f9fa] overflow-hidden">
-      <DocEditorToolbar 
-        legal={resolveLegalProfile(activeTenant)}
-        doc={doc}
-        title={doc.title}
-        onUpdateTitle={updateTitle}
-        onBack={() => navigate(`/workspace/${activeTenant?.id}/docs`)}
-        onAddBlock={(type) => {
-          if (userRole === 'editor' && doc.blocks.length > 0) {
-            addBlockAfter(doc.blocks[doc.blocks.length - 1].id, type);
-          }
-        }}
-        onExport={handleExport}
-        onDeleteDoc={handleDeleteDoc}
-        saving={saving}
-        saveError={saveError}
-        canEdit={userRole === 'editor'}
-        canDelete={isAuthor || isFullAdmin}
-        selectedFont={selectedFont}
-        setSelectedFont={setSelectedFont}
-        fontSize={fontSize}
-        setFontSize={setFontSize}
-        onUndo={undo}
-        onRedo={redo}
-        activeBlock={activeBlock}
-        onUpdateStyle={updateActiveBlockStyle}
-        showRuler={showRuler}
-        setShowRuler={setShowRuler}
-        zoomLevel={zoomLevel}
-        setZoomLevel={setZoomLevel}
-        docBlocks={doc.blocks}
-        isAuthor={isAuthor}
-        isFullAdmin={isFullAdmin}
-        onUpdateAccess={handleUpdateAccess}
-        onLoadTemplate={handleLoadTemplate}
+    <div className="flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden bg-[var(--bg-app)]">
+      <DocEditorToolbar
+        legal={resolveLegalProfile(activeTenant)} doc={doc} title={doc.title}
+        onUpdateTitle={title => user && documentService.updateTitle(t, doc.id, title, user.uid)}
+        onBack={() => navigate(`/workspace/${t}/docs`)}
+        onExport={f => void exportAs(f)} onDeleteDoc={() => void deleteDoc()}
+        canEdit={role === 'editor'} canDelete={moderate}
+        onUndo={() => editor.current?.chain().focus().undo().run()} onRedo={() => editor.current?.chain().focus().redo().run()}
+        onInsertImage={src => void insertImage(src)} docText={text}
+        zoomLevel={zoom} setZoomLevel={setZoom}
+        isAuthor={isAuthor} isFullAdmin={isFullAdmin} onUpdateAccess={updateAccess}
+        onLoadTemplate={html => void loadTemplate(html)}
+        status={
+          <>
+            {mode === 'edit' && <span className={`hidden text-xs sm:inline ${status === 'error' ? 'text-rose-600' : 'text-slate-500'}`}>{status === 'saving' ? 'Сохранение…' : status === 'saved' ? 'Сохранено' : status === 'error' ? 'Не сохранилось' : ''}</span>}
+            {other && <span className="hidden rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-800 sm:inline">Редактирует {other.name}</span>}
+            <button type="button" onClick={() => setPanel(v => !v)} className="relative rounded-full p-2 text-slate-600 hover:bg-slate-100 lg:hidden" aria-label="Комментарии"><MessageSquare className="h-4 w-4" />{openCount > 0 && <span className="absolute -right-0.5 -top-0.5 rounded-full bg-[var(--accent)] px-1 text-[10px] text-white">{openCount}</span>}</button>
+          </>
+        }
       />
-
-      {showRuler && (
-        <div className="bg-[#edf2fa] border-b border-slate-200 h-6 flex items-center justify-center select-none shrink-0 overflow-hidden">
-          <div className="w-[816px] flex items-center justify-between text-[10px] font-mono text-slate-500 px-12">
-            <span>1</span><span>.</span><span>2</span><span>.</span><span>3</span><span>.</span><span>4</span><span>.</span><span>5</span><span>.</span><span>6</span><span>.</span><span>7</span>
+      <div className="flex min-h-0 flex-1">
+        <div className="min-w-0 flex-1 overflow-y-auto print:overflow-visible">
+          <div style={{ zoom: zoom / 100 }}>
+            {shown && (
+              <Suspense fallback={<div className="flex justify-center py-20"><Spinner /></div>}>
+                <RichEditor key={shown.key} initial={shown.value} editable={mode === 'edit'} onChange={onChange}
+                  onReady={e => { editor.current = e; setText(plainText(e.getJSON())); }}
+                  comments={marked} active={active} onActivate={id => { setActive(id); if (id) setPanel(true); }} onLost={setLost}
+                  onComment={(a, ty, x) => addComment(a, ty, x)} />
+              </Suspense>
+            )}
           </div>
         </div>
-      )}
-
-      <div className="flex-1 overflow-y-auto py-8 px-4 flex justify-center bg-[#f8f9fa] print:bg-white print:p-0">
-        <div 
-          ref={editorRef} 
-          style={{ 
-            fontFamily: selectedFont,
-            transform: `scale(${zoomLevel / 100})`,
-            transformOrigin: 'top center'
-          }}
-          className="bg-white text-slate-900 shadow-xl border border-slate-200/90 rounded-sm w-full max-w-[816px] min-h-[1056px] px-16 py-14 space-y-2 relative transition-transform duration-200"
-        >
-          {doc.blocks.map((b, i) => renderBlock(b, i))}
-          
-          {userRole === 'editor' && (
-            <div 
-              className="mt-12 py-6 text-center text-xs font-semibold text-slate-400 border-2 border-dashed border-transparent hover:border-slate-300 hover:bg-slate-50 rounded-xl cursor-pointer transition select-none"
-              onClick={() => {
-                if (doc.blocks.length > 0) {
-                  addBlockAfter(doc.blocks[doc.blocks.length - 1].id, 'paragraph');
-                }
-              }}
-            >
-              + Нажмите сюда для добавления нового блока текста
-            </div>
-          )}
-        </div>
+        <aside className={`${panel ? 'fixed inset-x-0 bottom-0 z-40 h-[65vh] rounded-t-2xl shadow-2xl' : 'hidden'} border-l border-[var(--border-color)] bg-[var(--bg-surface)] print:hidden lg:static lg:block lg:h-auto lg:w-[340px] lg:rounded-none lg:shadow-none`}>
+          {panel && <button type="button" onClick={() => setPanel(false)} aria-label="Скрыть" className="absolute right-2 top-2 rounded-lg p-1 text-[var(--text-muted)] lg:hidden"><X className="h-4 w-4" /></button>}
+          <CommentsPanel comments={comments} active={active} onActivate={setActive} meUid={user?.uid || ''} canModerate={moderate} canComment lost={lost}
+            onFileComment={(ty, x) => addComment(null, ty, x)}
+            onReply={async (id, x) => { try { swap((await post<{ comment: DocComment }>(`/api/doc-comments/${t}/c/${id}/reply`, { text: x })).comment); return true; } catch (e: any) { toast.error(e.message); return false; } }}
+            onResolve={async (id, r) => { try { swap((await post<{ comment: DocComment }>(`/api/doc-comments/${t}/c/${id}/resolve`, { resolved: r })).comment); } catch (e: any) { toast.error(e.message); } }}
+            onDelete={async id => {
+              if (!(await confirmDialog({ title: 'Удалить комментарий?', confirmLabel: 'Удалить', danger: true }))) return;
+              try { await del(`/api/doc-comments/${t}/c/${id}`); setComments(c => c.filter(x => x.id !== id)); } catch (e: any) { toast.error(e.message); }
+            }} />
+        </aside>
       </div>
 
-      <DocExportModal 
-        isOpen={exportOpen} 
-        onClose={() => setExportOpen(false)} 
-        onExport={handleExport}
-      />
+      {role === 'editor' && (
+        <div className="pointer-events-none fixed bottom-5 right-5 z-40 print:hidden lg:right-[360px]">
+          {mode === 'view' ? (
+            <button type="button" disabled={!!other} onClick={() => void startEdit()} title={other ? `Сейчас редактирует ${other.name}` : undefined}
+              className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-semibold text-white shadow-xl transition hover:brightness-110 disabled:opacity-60">
+              <Pencil className="h-4 w-4" />{other ? `Редактирует ${other.name.split(' ')[0]}` : 'Редактировать'}
+            </button>
+          ) : (
+            <button type="button" onClick={() => void finish()} className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-xl transition hover:brightness-110">
+              {status === 'saving' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}Готово
+            </button>
+          )}
+        </div>
+      )}
     </div>
-  );
-}
-
-/**
- * Редактируемый блок без «перерисовки под курсором».
- *
- * Раньше блок рендерился через dangerouslySetInnerHTML из состояния: каждое
- * нажатие клавиши обновляло состояние, React переписывал innerHTML, и
- * курсор прыгал в начало — текст набирался задом наперёд («абв» → «вба»).
- * Здесь DOM принадлежит браузеру: содержимое подставляется из состояния
- * только когда оно изменилось снаружи (другой участник, шаблон, отмена),
- * а не после собственного ввода.
- */
-function EditableBlock({ id, editable, html, onFocus, onInput, onKeyDown, style, className }: {
-  id: string; editable: boolean; html: string;
-  onFocus: () => void; onInput: (html: string) => void;
-  onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void;
-  style?: React.CSSProperties; className?: string;
-}) {
-  const ref = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => {
-    const el = ref.current;
-    // Свой ввод уже в DOM — не трогаем (курсор). Чужое изменение — только очищенным.
-    if (!el) return;
-    const next = cleanDocHtml(html);
-    if (cleanDocHtml(el.innerHTML) !== next) el.innerHTML = next;
-  }, [html]);
-  return (
-    <div
-      id={id}
-      ref={ref}
-      contentEditable={editable}
-      suppressContentEditableWarning
-      onFocus={onFocus}
-      onInput={(e) => onInput(cleanDocHtml(e.currentTarget.innerHTML))}
-      onKeyDown={onKeyDown}
-      style={style}
-      className={className}
-    />
   );
 }

@@ -1,6 +1,5 @@
 import { db } from '../../lib/firebase';
 import { collection, doc, query, where, onSnapshot, setDoc, updateDoc, deleteDoc, runTransaction } from 'firebase/firestore';
-import { mergeBlocks } from './docMerge';
 import { WorkspaceDocument, DocBlock, DocAccessLevel, UserDocRole } from '../../types/collab';
 import { generateShortId } from '../../lib/utils';
 
@@ -109,19 +108,36 @@ class DocumentService {
   }
 
   /**
-   * Записать свои правки поверх того, что успели сохранить коллеги:
-   * в транзакции читаем текущие блоки и сливаем с ними (mergeBlocks).
-   * Возвращает итоговые блоки, которые легли в базу.
+   * Взять / продлить / отдать правку документа. Правит один человек:
+   * чужая живая метка — отказ с именем.
    */
-  async commitBlocks(tenantId: string, docId: string, base: DocBlock[], local: DocBlock[], staffId: string): Promise<DocBlock[]> {
+  async lease(tenantId: string, docId: string, me: { uid: string; name: string }, session: string, release = false): Promise<{ ok: true; until: number } | { ok: false; holder: string }> {
     const ref = doc(db, 'tenants', tenantId, 'workspace_documents', docId);
     return runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists()) throw Object.assign(new Error('Документ удалён'), { code: 'not-found' });
-      const server = ((snap.data() as WorkspaceDocument).blocks || []) as DocBlock[];
-      const merged = mergeBlocks(base, local, server);
-      tx.update(ref, sanitizeData({ blocks: merged, lastEditedByStaffId: staffId, updatedAt: Date.now() }));
-      return merged;
+      const e = (snap.data() as WorkspaceDocument).editing;
+      const now = Date.now();
+      if (release) {
+        if (e && e.uid === me.uid && e.session === session) tx.update(ref, { editing: null });
+        return { ok: true as const, until: 0 };
+      }
+      if (e && e.until > now && e.uid !== me.uid) return { ok: false as const, holder: e.name };
+      const until = now + 90_000;
+      tx.update(ref, { editing: { uid: me.uid, name: me.name, until, session } });
+      return { ok: true as const, until };
+    });
+  }
+
+  /** Сохранить содержимое редактора — только своим сеансом правки. */
+  async saveContent(tenantId: string, docId: string, content: unknown, text: string, staffId: string, session: string) {
+    const ref = doc(db, 'tenants', tenantId, 'workspace_documents', docId);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw Object.assign(new Error('Документ удалён'), { code: 'not-found' });
+      const e = (snap.data() as WorkspaceDocument).editing;
+      if (!e || e.uid !== staffId || e.session !== session) throw Object.assign(new Error('Правку перехватили'), { code: 'lease-lost' });
+      tx.update(ref, sanitizeData({ content, contentText: text.slice(0, 20_000), lastEditedByStaffId: staffId, updatedAt: Date.now(), editing: { ...e, until: Date.now() + 90_000 } }));
     });
   }
 

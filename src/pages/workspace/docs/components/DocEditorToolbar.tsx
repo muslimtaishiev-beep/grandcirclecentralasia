@@ -14,7 +14,8 @@ import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { DocBlock, DocAccessLevel, UserDocRole, WorkspaceDocument } from '../../../../types/collab';
 import type { DocumentTemplate } from '../../../../types/engine';
 import { DocumentTemplateService } from '../../../../services/tenant/DocumentTemplateService';
-import { fillTemplateVars, templateHtmlToBlocks } from '../../../../services/collab/templateBlocks';
+import { fillTemplateVars } from '../../../../services/collab/templateBlocks';
+import { blocksToHtml } from '../../../../services/collab/blocksHtml';
 import { confirmDialog, toast } from '../../../../components/ui';
 
 interface Props {
@@ -24,63 +25,30 @@ interface Props {
   title: string;
   onUpdateTitle: (newTitle: string) => void;
   onBack: () => void;
-  onAddBlock: (type: DocBlock['type']) => void;
-  onExport: (format?: 'pdf' | 'markdown') => void;
+  onExport: (format?: 'pdf' | 'markdown' | 'docx') => void;
   onDeleteDoc: () => void;
-  saving: boolean;
-  /** Последняя запись не удалась — текст остаётся на экране и уйдёт повторно. */
-  saveError?: string | null;
   canEdit: boolean;
   canDelete: boolean;
-  selectedFont: string;
-  setSelectedFont: (font: string) => void;
-  fontSize: number;
-  setFontSize: (size: number) => void;
   onUndo: () => void;
   onRedo: () => void;
-  activeBlock: DocBlock | null;
-  onUpdateStyle: (updates: Partial<DocBlock>) => void;
-  showRuler: boolean;
-  setShowRuler: (show: boolean) => void;
+  /** Вставить картинку (печать, подпись, фото) в документ. */
+  onInsertImage: (src: string) => void;
+  /** Текст документа — для статистики и вопроса «заменить шаблоном?». */
+  docText: string;
   zoomLevel: number;
   setZoomLevel: (zoom: number) => void;
-  docBlocks: DocBlock[];
   isAuthor: boolean;
   isFullAdmin: boolean;
   onUpdateAccess: (accessLevel: DocAccessLevel, permissionsMap: Record<string, UserDocRole>) => void;
-  onLoadTemplate: (templateBlocks: DocBlock[]) => void;
+  /** Шаблон: HTML, который заменит содержимое. */
+  onLoadTemplate: (html: string) => void;
+  /** Справа в шапке: статус сохранения, «Редактировать» / «Готово». */
+  status?: React.ReactNode;
 }
 
-export default function DocEditorToolbar({ 
-  legal,
-  doc: currentDoc,
-  title, 
-  onUpdateTitle, 
-  onBack, 
-  onAddBlock, 
-  onExport, 
-  onDeleteDoc,
-  saving,
-  saveError,
-  canEdit,
-  canDelete,
-  selectedFont,
-  setSelectedFont,
-  fontSize,
-  setFontSize,
-  onUndo,
-  onRedo,
-  activeBlock,
-  onUpdateStyle,
-  showRuler,
-  setShowRuler,
-  zoomLevel,
-  setZoomLevel,
-  docBlocks,
-  isAuthor,
-  isFullAdmin,
-  onUpdateAccess,
-  onLoadTemplate
+export default function DocEditorToolbar({
+  legal, doc: currentDoc, title, onUpdateTitle, onBack, onExport, onDeleteDoc, canEdit, canDelete, onUndo, onRedo,
+  onInsertImage, docText, zoomLevel, setZoomLevel, isAuthor, isFullAdmin, onUpdateAccess, onLoadTemplate, status,
 }: Props) {
   // Имя организации в шаблонах документов: раньше во все справки и договоры
   // любого тенанта подставлялась «Академия Будущих Лидеров» — чужое
@@ -165,16 +133,6 @@ export default function DocEditorToolbar({
     }
   };
 
-  const execFormat = (command: string, value: string = '') => {
-    document.execCommand(command, false, value);
-    if (activeBlock) {
-      const el = document.getElementById(`block-${activeBlock.id}`);
-      if (el) {
-        onUpdateStyle({ content: cleanDocHtml(el.innerHTML) });
-      }
-    }
-  };
-
   const handleAddUserPermission = () => {
     if (!selectedStaffId) return;
     const updated = { ...permissionsMap, [selectedStaffId]: selectedRole };
@@ -203,7 +161,7 @@ export default function DocEditorToolbar({
       toast.error('Файл не загружен. Добавьте его в «Настройка воркспейса → Реквизиты»');
       return;
     }
-    execFormat('insertImage', url);
+    onInsertImage(url);
   };
 
   // Фото с телефона — это мегабайты; документ в базе ограничен 1 МБ, поэтому
@@ -229,20 +187,12 @@ export default function DocEditorToolbar({
         ctx.drawImage(img, 0, 0, c.width, c.height);
         const url = c.toDataURL('image/jpeg', 0.7);
         if (url.length > 400_000) { toast.error('Изображение слишком большое'); return; }
-        execFormat('insertImage', url);
+        onInsertImage(url);
       };
       img.src = String(reader.result);
     };
     reader.readAsDataURL(file);
   };
-
-  const handleInsertLink = () => {
-    const url = window.prompt("Введите URL ссылки:", "https://");
-    if (!url) return;
-    execFormat('createLink', url);
-  };
-
-  const handleInsertImagePrompt = () => fileInputRef.current?.click();
 
   // Шаблоны организации (Настройки → Шаблоны документов)
   const [orgTemplates, setOrgTemplates] = useState<DocumentTemplate[]>([]);
@@ -259,7 +209,7 @@ export default function DocEditorToolbar({
     return () => { alive = false; };
   }, [showTemplatesModal, currentDoc.tenantId]);
 
-  const hasContent = () => (docBlocks || []).some(b => b.type === 'image' || b.type === 'divider' || (b.content || '').replace(/<[^>]*>/g, '').trim());
+  const hasContent = () => !!docText.trim();
   const confirmReplace = async () => !hasContent() || confirmDialog({ title: 'Шаблон заменит текст документа', message: 'Отменить можно через «Отменить».', confirmLabel: 'Заменить', danger: true });
 
   const applyOrgTemplate = async (t: DocumentTemplate, values: Record<string, string>) => {
@@ -267,7 +217,7 @@ export default function DocEditorToolbar({
     setShowTemplatesModal(false);
     setPickedTpl(null);
     onUpdateTitle(t.name);
-    onLoadTemplate(templateHtmlToBlocks(fillTemplateVars(t.htmlContent, values)));
+    onLoadTemplate(fillTemplateVars(t.htmlContent, values));
   };
 
   const pickTemplate = (t: DocumentTemplate) => {
@@ -286,7 +236,7 @@ export default function DocEditorToolbar({
 
     if (type === 'order') {
       onUpdateTitle('Приказ № ' + blank);
-      onLoadTemplate([
+      onLoadTemplate(blocksToHtml([
         { id: '1', type: 'heading_1', content: orgTitle, align: 'center', isBold: true },
         { id: '2', type: 'heading_2', content: 'ПРИКАЗ № ' + blank, align: 'center', isBold: true },
         { id: '3', type: 'paragraph', content: `<b>${city}</b> <span style="float:right;"><b>Дата: ${nowStr} г.</b></span>` },
@@ -297,10 +247,10 @@ export default function DocEditorToolbar({
         { id: '8', type: 'numbered_list', content: 'Контроль за исполнением настоящего приказа оставляю за собой.' },
         { id: '9', type: 'paragraph', content: '<br><b>Руководитель:</b> ___________________ / Подпись /' },
         ...stamp
-      ]);
+      ]));
     } else if (type === 'certificate') {
       onUpdateTitle('Справка № ' + blank);
-      onLoadTemplate([
+      onLoadTemplate(blocksToHtml([
         { id: '1', type: 'heading_1', content: orgTitle, align: 'center', isBold: true },
         { id: '2', type: 'paragraph', content: [legal?.address, legal?.phone ? `Тел.: ${legal.phone}` : ''].filter(Boolean).join(' • '), align: 'center' },
         { id: '3', type: 'divider', content: '' },
@@ -310,10 +260,10 @@ export default function DocEditorToolbar({
         { id: '7', type: 'paragraph', content: `<br><b>Дата выдачи:</b> ${nowStr} г.` },
         { id: '8', type: 'paragraph', content: '<b>Руководитель:</b> ___________________' },
         ...stamp
-      ]);
+      ]));
     } else {
       onUpdateTitle('Договор № ' + blank);
-      onLoadTemplate([
+      onLoadTemplate(blocksToHtml([
         { id: '1', type: 'heading_1', content: 'ДОГОВОР ОКАЗАНИЯ ОБРАЗОВАТЕЛЬНЫХ УСЛУГ', align: 'center', isBold: true },
         { id: '2', type: 'paragraph', content: `<b>${city}</b> <span style="float:right;"><b>«${nowStr}» г.</b></span>` },
         { id: '3', type: 'paragraph', content: `Организация «${orgName}», именуемая в дальнейшем «Исполнитель», с одной стороны, и ${blank}, именуемый в дальнейшем «Заказчик», с другой стороны, заключили настоящий Договор:` },
@@ -322,15 +272,13 @@ export default function DocEditorToolbar({
         { id: '6', type: 'heading_3', content: '2. РЕКВИЗИТЫ И ПОДПИСИ СТОРОН' },
         { id: '7', type: 'paragraph', content: `<b>Исполнитель:</b> ${[legal?.inn ? `ИНН ${legal.inn}` : '', city, legal?.address].filter(Boolean).join(', ')}.` },
         ...stamp
-      ]);
+      ]));
     }
   };
 
-  const totalWords = docBlocks.reduce((acc, b) => acc + (b.content ? b.content.replace(/<[^>]*>/g, '').trim().split(/\s+/).filter(Boolean).length : 0), 0);
-  const totalChars = docBlocks.reduce((acc, b) => acc + (b.content ? b.content.replace(/<[^>]*>/g, '').length : 0), 0);
-
-  const colors = ['#0f172a', '#2563eb', '#dc2626', '#16a34a', '#9333ea', '#d97706'];
-  const bgColors = ['transparent', '#fef08a', '#bbf7d0', '#bfdbfe', '#fbcfe8'];
+  const totalWords = docText.trim().split(/\s+/).filter(Boolean).length;
+  const totalChars = docText.replace(/\n/g, '').length;
+  const totalParas = docText.split('\n').filter(l => l.trim()).length;
 
   const canManageAccess = isAuthor || isFullAdmin;
 
@@ -397,25 +345,6 @@ export default function DocEditorToolbar({
                 <Star className="w-4 h-4 fill-current" />
               </button>
 
-              <div 
-                                data-tooltip-pos="bottom"
-                className="flex items-center gap-1 text-xs text-slate-500 ml-1 font-medium"
-              >
-                {saveError ? (
-                  <span className="flex items-center gap-1.5 text-red-600 font-bold" title={saveError}>
-                    <span className="w-2 h-2 rounded-full bg-red-500"></span> {saveError}
-                  </span>
-                ) : saving ? (
-                  <span className="flex items-center gap-1.5 text-amber-600 font-bold">
-                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping"></span> Сохранение...
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1 text-emerald-600 font-medium">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>Сохранено</span>
-                  </span>
-                )}
-              </div>
             </div>
 
             {/* Menu Bar */}
@@ -429,6 +358,7 @@ export default function DocEditorToolbar({
                     {canManageAccess && <button onClick={() => { setActiveMenu(null); setIsEditingTitle(true); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center gap-2 font-medium"><FileText className="w-4 h-4 text-slate-500" /> Переименовать документ</button>}
                     <hr className="my-1 border-slate-100" />
                     <button onClick={() => { setActiveMenu(null); onExport('pdf'); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center justify-between font-medium"><span>📄 Скачать как PDF</span><span className="text-[10px] text-slate-400 font-mono">Cmd+P</span></button>
+                    <button onClick={() => { setActiveMenu(null); onExport('docx'); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center justify-between font-medium"><span>📘 Скачать как Word (.docx)</span></button>
                     <button onClick={() => { setActiveMenu(null); onExport('markdown'); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center justify-between font-medium"><span>📝 Скачать как Markdown (.md)</span></button>
                     {canManageAccess && <>
                       <hr className="my-1 border-slate-100" />
@@ -452,8 +382,6 @@ export default function DocEditorToolbar({
                 <button onClick={() => setActiveMenu(activeMenu === 'view' ? null : 'view')} className={`px-2 py-0.5 rounded text-slate-700 cursor-pointer font-sans ${activeMenu === 'view' ? 'bg-slate-200 font-bold' : 'hover:bg-slate-100'}`}>Вид</button>
                 {activeMenu === 'view' && (
                   <div className="absolute top-full left-0 mt-1 w-52 bg-white border border-slate-200 rounded-xl shadow-2xl py-1 z-50 text-xs text-slate-700">
-                    <button onClick={() => { setActiveMenu(null); setShowRuler(!showRuler); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center justify-between font-medium"><span>Показать линейку</span><span>{showRuler ? '✓' : ''}</span></button>
-                    <hr className="my-1 border-slate-100" />
                     <button onClick={() => { setActiveMenu(null); setZoomLevel(100); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center justify-between font-medium"><span>Масштаб: 100%</span><span>{zoomLevel === 100 ? '✓' : ''}</span></button>
                     <button onClick={() => { setActiveMenu(null); setZoomLevel(125); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center justify-between font-medium"><span>Масштаб: 125%</span><span>{zoomLevel === 125 ? '✓' : ''}</span></button>
                   </div>
@@ -469,9 +397,6 @@ export default function DocEditorToolbar({
                     <button onClick={() => { setActiveMenu(null); handleInsertStamp('signature'); }} className="w-full text-left px-4 py-2 hover:bg-purple-50 text-purple-700 flex items-center gap-2 font-bold"><span>✍️ Подпись Директора</span></button>
                     <button onClick={() => { setActiveMenu(null); handleInsertStamp('corner'); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center gap-2 font-medium"><span>🟦 Угловой штамп организации</span></button>
                     <button onClick={() => { setActiveMenu(null); handleInsertStamp('logo'); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center gap-2 font-medium"><span>🏫 Логотип организации</span></button>
-                    <hr className="my-1 border-slate-100" />
-                    <button onClick={() => { setActiveMenu(null); handleInsertLink(); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center gap-2 font-medium"><Link className="w-4 h-4 text-blue-600" /> Ссылка</button>
-                    <button onClick={() => { setActiveMenu(null); onAddBlock('divider'); }} className="w-full text-left px-4 py-2 hover:bg-slate-100 flex items-center gap-2 font-medium"><span>➖ Разделитель</span></button>
                   </div>
                 )}
               </div>
@@ -499,6 +424,7 @@ export default function DocEditorToolbar({
 
         {/* Right Header Buttons */}
         <div className="flex items-center gap-2">
+          {status}
           {canEdit && <button 
             onClick={() => setShowTemplatesModal(true)}
             data-tooltip="Шаблоны документов"
@@ -521,165 +447,6 @@ export default function DocEditorToolbar({
           >
             <Lock className="w-3.5 h-3.5" />
             <span>{accessLevel === 'private' ? 'Приватный доступ' : accessLevel === 'company_view' ? 'Чтение компанией' : 'Редактирование'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Formatting Ribbon */}
-      <div className={`px-3 py-1.5 flex items-center gap-1 overflow-x-auto text-slate-700 text-xs bg-[#edf2fa] border-t border-slate-200 relative ${canEdit ? '' : 'pointer-events-none opacity-50'}`}>
-        <button onMouseDown={e => e.preventDefault()} onClick={onUndo} data-tooltip="Отменить (Cmd+Z)" data-tooltip-pos="bottom" className="p-1.5 hover:bg-slate-200 rounded text-slate-700 cursor-pointer"><Undo2 className="w-4 h-4" /></button>
-        <button onMouseDown={e => e.preventDefault()} onClick={onRedo} data-tooltip="Повторить (Cmd+Y)" data-tooltip-pos="bottom" className="p-1.5 hover:bg-slate-200 rounded text-slate-700 cursor-pointer"><Redo2 className="w-4 h-4" /></button>
-        <button onMouseDown={e => e.preventDefault()} onClick={() => onExport('pdf')} data-tooltip="Печать (Cmd+P)" data-tooltip-pos="bottom" className="p-1.5 hover:bg-slate-200 rounded text-slate-700 cursor-pointer"><Printer className="w-4 h-4" /></button>
-        
-        <div className="h-4 w-px bg-slate-300 mx-1"></div>
-
-        <select 
-          value={activeBlock?.type || 'paragraph'}
-          data-tooltip="Стиль абзаца"
-          data-tooltip-pos="bottom"
-          onChange={e => onAddBlock(e.target.value as DocBlock['type'])}
-          className="bg-transparent hover:bg-slate-200 border-none rounded px-2 py-1 text-slate-800 font-semibold cursor-pointer outline-none font-sans"
-        >
-          <option value="paragraph">Обычный текст</option>
-          <option value="heading_1">Заголовок 1</option>
-          <option value="heading_2">Заголовок 2</option>
-          <option value="heading_3">Заголовок 3</option>
-          <option value="quote">Цитата</option>
-          <option value="code_block">Блок кода</option>
-        </select>
-
-        <div className="h-4 w-px bg-slate-300 mx-1"></div>
-
-        <select 
-          value={selectedFont}
-          onChange={e => setSelectedFont(e.target.value)}
-          data-tooltip="Шрифт документа"
-          data-tooltip-pos="bottom"
-          className="bg-transparent hover:bg-slate-200 border-none rounded px-2 py-1 text-slate-800 font-semibold cursor-pointer outline-none font-sans"
-        >
-          <option value="Verdana">Verdana</option>
-          <option value="Inter">Inter</option>
-          <option value="Roboto">Roboto</option>
-          <option value="Georgia">Georgia</option>
-          <option value="JetBrains Mono">JetBrains Mono</option>
-        </select>
-
-        <div className="h-4 w-px bg-slate-300 mx-1"></div>
-
-        <button 
-          onMouseDown={e => e.preventDefault()} 
-          onClick={() => execFormat('bold')} 
-          data-tooltip="Полужирный для выделенного текста (Bold)" 
-          data-tooltip-pos="bottom" 
-          className="p-1.5 rounded font-black hover:bg-slate-200 text-slate-800 cursor-pointer transition active:bg-blue-200"
-        >
-          <Bold className="w-4 h-4" />
-        </button>
-
-        <button 
-          onMouseDown={e => e.preventDefault()} 
-          onClick={() => execFormat('italic')} 
-          data-tooltip="Курсив для выделенного текста (Italic)" 
-          data-tooltip-pos="bottom" 
-          className="p-1.5 rounded italic hover:bg-slate-200 text-slate-800 cursor-pointer transition active:bg-blue-200"
-        >
-          <Italic className="w-4 h-4" />
-        </button>
-
-        <button 
-          onMouseDown={e => e.preventDefault()} 
-          onClick={() => execFormat('underline')} 
-          data-tooltip="Подчеркнутый для выделенного текста (Underline)" 
-          data-tooltip-pos="bottom" 
-          className="p-1.5 rounded underline hover:bg-slate-200 text-slate-800 cursor-pointer transition active:bg-blue-200"
-        >
-          <Underline className="w-4 h-4" />
-        </button>
-
-        <div className="relative">
-          <button 
-            onMouseDown={e => e.preventDefault()} 
-            onClick={() => { setShowTextColorPicker(!showTextColorPicker); setShowBgColorPicker(false); }} 
-            data-tooltip="Цвет выделенного текста" 
-            data-tooltip-pos="bottom" 
-            className="p-1.5 hover:bg-slate-200 rounded font-bold cursor-pointer text-blue-600"
-          >
-            <Baseline className="w-4 h-4" />
-          </button>
-          {showTextColorPicker && (
-            <div className="absolute top-full left-0 mt-1 p-2 bg-white border border-slate-200 rounded-xl shadow-xl flex gap-1 z-50">
-              {colors.map(c => (
-                <button 
-                  key={c} 
-                  onMouseDown={e => e.preventDefault()}
-                  onClick={() => { execFormat('foreColor', c); setShowTextColorPicker(false); }}
-                  className="w-5 h-5 rounded-full border border-slate-300 hover:scale-110 transition cursor-pointer"
-                  style={{ backgroundColor: c }}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="relative">
-          <button 
-            onMouseDown={e => e.preventDefault()} 
-            onClick={() => { setShowBgColorPicker(!showBgColorPicker); setShowTextColorPicker(false); }} 
-            data-tooltip="Маркер выделения фона текста" 
-            data-tooltip-pos="bottom" 
-            className="p-1.5 hover:bg-slate-200 rounded text-amber-500 cursor-pointer"
-          >
-            <Highlighter className="w-4 h-4" />
-          </button>
-          {showBgColorPicker && (
-            <div className="absolute top-full left-0 mt-1 p-2 bg-white border border-slate-200 rounded-xl shadow-xl flex gap-1 z-50">
-              {bgColors.map(c => (
-                <button 
-                  key={c} 
-                  onMouseDown={e => e.preventDefault()}
-                  onClick={() => { execFormat('hiliteColor', c); setShowBgColorPicker(false); }}
-                  className="w-5 h-5 rounded-full border border-slate-300 hover:scale-110 transition cursor-pointer flex items-center justify-center font-bold text-[10px]"
-                  style={{ backgroundColor: c === 'transparent' ? '#ffffff' : c }}
-                >
-                  {c === 'transparent' ? '✕' : ''}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="h-4 w-px bg-slate-300 mx-1"></div>
-
-        <button onMouseDown={e => e.preventDefault()} onClick={() => execFormat('justifyLeft')} data-tooltip="По левому краю" data-tooltip-pos="bottom" className="p-1.5 rounded hover:bg-slate-200 text-slate-700 cursor-pointer"><AlignLeft className="w-4 h-4" /></button>
-        <button onMouseDown={e => e.preventDefault()} onClick={() => execFormat('justifyCenter')} data-tooltip="По центру" data-tooltip-pos="bottom" className="p-1.5 rounded hover:bg-slate-200 text-slate-700 cursor-pointer"><AlignCenter className="w-4 h-4" /></button>
-        <button onMouseDown={e => e.preventDefault()} onClick={() => execFormat('justifyRight')} data-tooltip="По правому краю" data-tooltip-pos="bottom" className="p-1.5 rounded hover:bg-slate-200 text-slate-700 cursor-pointer"><AlignRight className="w-4 h-4" /></button>
-        <button onMouseDown={e => e.preventDefault()} onClick={() => execFormat('justifyFull')} data-tooltip="По ширине" data-tooltip-pos="bottom" className="p-1.5 rounded hover:bg-slate-200 text-slate-700 cursor-pointer"><AlignJustify className="w-4 h-4" /></button>
-
-        <div className="h-4 w-px bg-slate-300 mx-1"></div>
-
-        {/* IMAGE FILE UPLOAD FROM COMPUTER & URL */}
-        <button 
-          onMouseDown={e => e.preventDefault()} 
-          onClick={handleInsertImagePrompt} 
-          data-tooltip="Загрузить картинку с компьютера или по URL" 
-          data-tooltip-pos="bottom" 
-          className="p-1.5 hover:bg-slate-200 rounded text-slate-700 cursor-pointer flex items-center gap-1 font-bold text-[11px]"
-        >
-          <ImageIcon className="w-4 h-4 text-emerald-600" />
-          <span className="hidden sm:inline">Фото</span>
-        </button>
-
-        <button onMouseDown={e => e.preventDefault()} onClick={() => handleInsertStamp('round')} data-tooltip="Вставить круглую печать организации" data-tooltip-pos="bottom" className="px-2 py-1 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 font-bold rounded text-[11px] flex items-center gap-1 cursor-pointer transition"><span>🔵 Печать</span></button>
-        <button onMouseDown={e => e.preventDefault()} onClick={() => handleInsertStamp('signature')} data-tooltip="Вставить факсимильную подпись Директора" data-tooltip-pos="bottom" className="px-2 py-1 bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-700 font-bold rounded text-[11px] flex items-center gap-1 cursor-pointer transition"><span>✍️ Подпись</span></button>
-
-        <div className="ml-auto flex items-center gap-2">
-          <button 
-            onClick={() => onExport('pdf')} 
-            data-tooltip="Скачать PDF"
-            data-tooltip-pos="bottom"
-            className="flex items-center gap-1 px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded font-bold text-xs transition cursor-pointer shadow-sm"
-          >
-            <Download className="w-3.5 h-3.5" /> Скачать
           </button>
         </div>
       </div>
@@ -855,7 +622,7 @@ export default function DocEditorToolbar({
             <div className="space-y-2 text-slate-700 font-medium">
               <div className="flex justify-between py-1.5 border-b"><span>Всего слов:</span><span className="font-bold text-blue-600 font-mono">{totalWords}</span></div>
               <div className="flex justify-between py-1.5 border-b"><span>Всего символов:</span><span className="font-bold text-blue-600 font-mono">{totalChars}</span></div>
-              <div className="flex justify-between py-1.5 border-b"><span>Блоков текста:</span><span className="font-bold text-blue-600 font-mono">{docBlocks.length}</span></div>
+              <div className="flex justify-between py-1.5 border-b"><span>Абзацев:</span><span className="font-bold text-blue-600 font-mono">{totalParas}</span></div>
             </div>
             <div className="flex justify-end pt-2">
               <button onClick={() => setShowStatsModal(false)} className="px-4 py-2 bg-slate-900 text-white font-bold rounded-xl">Закрыть</button>

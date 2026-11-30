@@ -44,7 +44,14 @@ export interface WorkspaceDocument {
   authorStaffId: string;
   authorName?: string;
   lastEditedByStaffId: string;
+  /** Старый формат (блоки) — пока документ не открыли в новом редакторе. */
   blocks: DocBlock[];
+  /** Содержимое нового редактора (JSON TipTap) — источник правды, если есть. */
+  content?: Record<string, unknown> | null;
+  /** Текст документа одной строкой — для поиска и превью. */
+  contentText?: string;
+  /** Сейчас правит (правит один человек за раз). */
+  editing?: { uid: string; name: string; until: number; session: string } | null;
   isLocked: boolean;
   accessLevel?: DocAccessLevel;
   permissionsMap?: Record<string, UserDocRole>;
