@@ -60,6 +60,18 @@ try {
     shot("lock"); for (const [name, ...vk] of [["Win", 0x5b], ["Alt+Tab", 0x12, 0x09], ["Alt+F4", 0x12, 0x73], ["Ctrl+Esc", 0x11, 0x1b]]) { keys(...vk); t(`клавиши ${name} не проходят`, !!(await until(m => m.k === "event" && m.v.t === "KEY_BLOCKED" && m.v.d === name, 4000))); }
     execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name K -Namespace S -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; $z=[System.UIntPtr]::Zero; $m=@{17=0x1D;16=0x2A;18=0x38;80=0x19}; foreach($k in 17,16,18,80){[S.K]::keybd_event($k,$m[$k],0,$z)}; Start-Sleep -Milliseconds 2800; foreach($k in 80,18,16,17){[S.K]::keybd_event($k,$m[$k],2,$z)}`]);
     t("экстренное сочетание проктора", !!(await until(m => m.k === "emergency", 5000)));
+    // Уведомление Windows во время теста: чьё окно видно в правом нижнем углу.
+    writeFileSync(join(data, "toast.ps1"), `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -Name P -Namespace S -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(long p); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p); [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int s);'
+$null=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]; $null=[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]
+$x=New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Test</text><text>Over exam</text></binding></visual></toast>')
+$n=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'); $n.Show([Windows.UI.Notifications.ToastNotification]::new($x))
+Start-Sleep -Milliseconds 1800; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $st=0; $null=[S.P]::SHQueryUserNotificationState([ref]$st)
+foreach($d in 60,110,160){ $q=[long]($b.Width-180) -bor ([long]($b.Height-$d) -shl 32); $pid2=0; $null=[S.P]::GetWindowThreadProcessId([S.P]::WindowFromPoint($q),[ref]$pid2); "$d=" + (Get-Process -Id $pid2).ProcessName }
+"setting=" + $n.Setting + " state=" + $st`);
+    let toast = ""; try { toast = execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(data, "toast.ps1")]).toString().replace(/\s+/g, " "); } catch (e) { toast = "проба не удалась: " + String(e.stderr || e.message).slice(0, 200); }
+    console.log("    уведомление Windows:", toast); shot("toast");
     r = await js(`return document.hasFocus()`); t("окно осталось в фокусе", r.v === true, r);
   }
   openVictim(); t("открытая во время теста программа замечена", !!(await until(m => m.k === "event" && m.v.t === "APP_OPENED", 9000))); await sleep(3000); t("и закрыта", !victimRuns());

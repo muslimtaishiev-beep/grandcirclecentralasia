@@ -93,13 +93,28 @@ export function winBlockKeys(onBlocked: (name: string) => void): () => void {
 
 // ── Mac ─────────────────────────────────────────────────────────────────
 
-let objc: null | { cls: Fn; sel: Fn; byPid: Fn; send: Fn } = null;
+let objc: null | { cls: Fn; sel: Fn; byPid: Fn; send: Fn; get: Fn; setOpt: Fn } = null;
+function appkit() {
+  if (objc) return objc;
+  const l = koffi.load("/usr/lib/libobjc.A.dylib"); koffi.load("/System/Library/Frameworks/AppKit.framework/AppKit");
+  return objc = {
+    cls: l.func("void *objc_getClass(const char *n)"), sel: l.func("void *sel_registerName(const char *n)"),
+    byPid: l.func("objc_msgSend", "void *", ["void *", "void *", "int"]), send: l.func("objc_msgSend", "bool", ["void *", "void *"]),
+    get: l.func("objc_msgSend", "void *", ["void *", "void *"]), setOpt: l.func("objc_msgSend", "void", ["void *", "void *", "uint64"]),
+  };
+}
+/**
+ * Убрать строку меню и Dock, отключить Cmd+Tab, Mission Control, принудительное
+ * завершение, выход из системы и «Скрыть». Действует, пока программа впереди.
+ */
+export function macKiosk(on: boolean) {
+  const o = appkit();
+  // HideDock, HideMenuBar, DisableAppleMenu, ProcessSwitching, ForceQuit, SessionTermination, HideApplication
+  o.setOpt(o.get(o.cls("NSApplication"), o.sel("sharedApplication")), o.sel("setPresentationOptions:"), on ? 2 | 8 | 16 | 32 | 64 | 128 | 256 : 0);
+}
 /** Обычное «Завершить»: программа сама предложит сохранить файлы. Разрешений не требует. */
 export function macQuit(pid: number): boolean {
-  if (!objc) {
-    const l = koffi.load("/usr/lib/libobjc.A.dylib"); koffi.load("/System/Library/Frameworks/AppKit.framework/AppKit");
-    objc = { cls: l.func("void *objc_getClass(const char *n)"), sel: l.func("void *sel_registerName(const char *n)"), byPid: l.func("objc_msgSend", "void *", ["void *", "void *", "int"]), send: l.func("objc_msgSend", "bool", ["void *", "void *"]) };
-  }
-  const a = objc.byPid(objc.cls("NSRunningApplication"), objc.sel("runningApplicationWithProcessIdentifier:"), pid);
-  return a ? !!objc.send(a, objc.sel("terminate")) : false;
+  const o = appkit();
+  const a = o.byPid(o.cls("NSRunningApplication"), o.sel("runningApplicationWithProcessIdentifier:"), pid);
+  return a ? !!o.send(a, o.sel("terminate")) : false;
 }

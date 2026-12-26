@@ -1,7 +1,7 @@
 import { app, BrowserWindow, powerMonitor, powerSaveBlocker, screen } from "electron";
 import { PLATFORM, type AppEvent, type LockOptions } from "./env";
 import { closeApps, listApps, remoteSigns, virtualMachine } from "./apps";
-import { winBlockKeys } from "./native";
+import { macKiosk, winBlockKeys } from "./native";
 
 /**
  * Блокировка на время теста: одно окно на весь экран поверх остальных,
@@ -23,8 +23,10 @@ export class Lockdown {
     this.on = true; this.opts = o; this.known.clear();
     if (o.capture) w.setContentProtection(true);
     w.setMinimizable(false); w.setClosable(false);
-    if (PLATFORM === "mac") w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    w.setKiosk(true); this.hold(); this.cover();
+    // Показывать и поверх чужих полноэкранных пространств: для этого macOS на время убирает значок из Dock.
+    // Окно, показанное до этого, к чужим пространствам не присоединяется — показываем заново.
+    if (PLATFORM === "mac") { app.dock?.hide(); w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true }); w.hide(); w.show(); }
+    this.hold(); this.cover();
 
     const blocker = powerSaveBlocker.start("prevent-display-sleep"); this.stops.push(() => powerSaveBlocker.stop(blocker));
     if (PLATFORM === "win") {
@@ -34,9 +36,9 @@ export class Lockdown {
       } catch (e) { console.error("клавиши:", e); }
     }
     // Фокус ушёл — возвращаем. Само событие и его длительность запишет страница теста.
-    const blur = () => { for (const ms of [50, 400, 1500]) setTimeout(() => this.hold(), ms); };
+    const blur = () => { for (const ms of [0, 60, 400, 1500]) setTimeout(() => this.hold(), ms); };
     w.on("blur", blur); this.stops.push(() => { if (!w.isDestroyed()) w.off("blur", blur); });
-    const keep = setInterval(() => { if (!w.isDestroyed() && !w.isFocused()) this.hold(); }, 2000); this.stops.push(() => clearInterval(keep));
+    const keep = setInterval(() => { if (!w.isDestroyed() && (!w.isFocused() || !this.full(w))) this.hold(); }, 1000); this.stops.push(() => clearInterval(keep));
 
     // До начала теста второй монитор не пропустит проверка; здесь — продолжение начатой работы.
     if (o.singleDisplay && screen.getAllDisplays().length > 1) this.emit({ t: "DISPLAY" });
@@ -58,11 +60,15 @@ export class Lockdown {
       void virtualMachine().then(v => { if (v && this.on) this.emit({ t: "VM", d: v }); });
     }
   }
+  private full = (w: BrowserWindow) => (PLATFORM === "mac" ? w.isSimpleFullScreen() : w.isKiosk());
   /** Окно на месте, сверху и в фокусе. */
   hold() {
     const w = this.win(); if (!this.on || !w || w.isDestroyed()) return;
     if (w.isMinimized()) w.restore();
-    if (!w.isKiosk()) w.setKiosk(true);
+    // На Mac — не «полный экран» системы: тот живёт в отдельном пространстве, из него уводят жест и
+    // уведомление, а сверху выезжает полоса с кнопками окна. Здесь окно просто закрывает весь экран.
+    if (!this.full(w)) { if (PLATFORM === "mac") w.setSimpleFullScreen(true); else w.setKiosk(true); }
+    if (PLATFORM === "mac") macKiosk(true);
     w.setAlwaysOnTop(true, "screen-saver"); w.show(); w.moveTop();
     if (PLATFORM === "mac") app.focus({ steal: true });
     w.focus(); if (!w.webContents.isFocused()) w.webContents.focus();
@@ -99,7 +105,7 @@ export class Lockdown {
     for (const s of this.stops.splice(0)) { try { s(); } catch (e) { console.error(e); } }
     for (const c of this.covers) if (!c.isDestroyed()) c.destroy(); this.covers = [];
     const w = this.win(); if (!w || w.isDestroyed()) return;
-    w.setAlwaysOnTop(false); w.setKiosk(false); w.setClosable(true); w.setMinimizable(true); w.setContentProtection(false);
-    if (PLATFORM === "mac") w.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true });
+    w.setAlwaysOnTop(false); if (PLATFORM === "mac") { w.setSimpleFullScreen(false); macKiosk(false); } else w.setKiosk(false); w.setClosable(true); w.setMinimizable(true); w.setContentProtection(false);
+    if (PLATFORM === "mac") { w.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true }); void app.dock?.show(); }
   }
 }

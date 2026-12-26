@@ -68,7 +68,7 @@ const prefs = (partition: string) => ({ preload: join(__dirname, "preload.js"), 
 async function openStudent() {
   if (student) { student.show(); student.focus(); return; }
   const area = screen.getPrimaryDisplay().workAreaSize;
-  const w = student = new BrowserWindow({ width: Math.min(1280, area.width), height: Math.min(860, area.height), minWidth: 800, minHeight: 600, title: "StudyFree Exam", backgroundColor: "#ffffff", autoHideMenuBar: true, show: false, webPreferences: prefs("persist:student") });
+  const w = student = new BrowserWindow({ width: Math.min(1280, area.width), height: Math.min(860, area.height), minWidth: 800, minHeight: 600, title: "StudyFree Exam", backgroundColor: "#ffffff", autoHideMenuBar: true, show: false, fullscreenable: PLATFORM !== "mac", webPreferences: prefs("persist:student") });
   w.once("ready-to-show", () => w.show());
   guard(w.webContents, false);
   w.on("close", e => { if (lockdown.on) e.preventDefault(); });
@@ -151,7 +151,7 @@ handle("lock", async (o: any) => {
   const opts: LockOptions = { closeApps: !!o?.closeApps, allowApps: names(o?.allowApps), capture: !!o?.capture, singleDisplay: !!o?.singleDisplay, remote: !!o?.remote };
   staff?.close();
   await lockdown.start(opts); menu();
-  if (TEST) { if (autoUnlock) clearTimeout(autoUnlock); autoUnlock = setTimeout(unlock, Number(process.env.SFF_MAX_LOCK || 20) * 1000); }
+  if (TEST) { if (autoUnlock) clearTimeout(autoUnlock); autoUnlock = setTimeout(unlock, Number(process.env.SFF_MAX_LOCK || 300) * 1000); }
   return { ok: true };
 });
 const unlock = () => { lockdown.stop(); menu(); };
