@@ -1,6 +1,7 @@
 import { Router } from "express";
 import admin from "firebase-admin";
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
+import { sendTelegram, telegramConfig, tgCall } from "../server/telegram.js";
 import { edit, review, view } from "./examRoutes.js";
 import { requireFirebaseAuth } from "./authRoutes.js";
 import { applyAction, bankFor, checkIds, examHistory, loadAttempt, loadExam, newLinkCode, publishedNow, saveVersion } from "./examAdminRoutes.js";
@@ -8,7 +9,7 @@ import { byToken, resolve } from "./examPublicRoutes.js";
 import { liveOnWrite } from "../server/live.js";
 import { PREFS, prefsId } from "../server/notify.js";
 import { sanitizePrefs, wantsEvent } from "../shared/notifyEvents.js";
-import { addEvents, alertProctors, backupAttempt, bumpAttempt, emptyLive, examSecrets, forgetProctors, issueCode, liveRef, offlineCode, redeemCode, tcol, teleRef, type BackupDoc, type LiveDoc } from "../server/examSession.js";
+import { addEvents, alertProctors, appOf, backupAttempt, bumpAttempt, emptyLive, examSecrets, forgetProctors, issueCode, liveRef, offlineCode, redeemCode, tcol, teleRef, type BackupDoc, type LiveDoc } from "../server/examSession.js";
 import { sanitizeAlertLevel, type SessionEvent } from "../shared/examSecurity.js";
 import { buildInsights, type Telemetry } from "../shared/examTelemetry.js";
 import { gradeAttempt, sanitizeSections, sanitizeSettings, type Attempt, type Exam } from "../shared/examRun.js";
@@ -332,19 +333,22 @@ examEmergencyRoutes.post("/:code/emergency/act", async (req: any, res: any) => {
 // ── Приложение: вход сотрудника через браузер, ссылки на установку ──────
 
 /**
- * Вход в приложение через обычный браузер (Google не пускает вход внутри
- * чужих программ). Приложение показывает код и открывает страницу; вошедший
- * сотрудник сверяет код и подтверждает; приложение забирает вход один раз.
+ * Вход в приложение без пароля. Приложение показывает QR и число; сотрудник
+ * подтверждает там, где уже вошёл: на сайте (телефон или браузер этого
+ * компьютера) или в Telegram, привязанном к его аккаунту. Приложение забирает
+ * вход один раз. Google внутри чужих программ вход запрещает — и не нужен.
  */
 export const examAppRoutes = Router();
 const LINK_MS = 10 * 60_000;
 const links = () => db().collection("exam_app_links");
-examAppRoutes.post("/login/start", async (_req: any, res: any) => {
+examAppRoutes.post("/login/start", async (req: any, res: any) => {
   try {
     const id = randomBytes(18).toString("base64url"), secret = randomBytes(24).toString("base64url");
     const check = String(100 + (randomBytes(2).readUInt16BE(0) % 900));
-    await links().doc(id).create({ secret: hash(secret), check, exp: Date.now() + LINK_MS, uid: null });
-    return res.json({ success: true, id, secret, check });
+    const platform = String((await appOf(req))?.platform || "");
+    await links().doc(id).create({ secret: hash(secret), check, exp: Date.now() + LINK_MS, uid: null, platform });
+    const bot = (await telegramConfig().catch(() => null))?.username;
+    return res.json({ success: true, id, secret, check, telegram: bot ? `https://t.me/${bot}?start=app_${id}` : null });
   } catch (e) { return oops(res, e); }
 });
 const linkDoc = async (id: unknown) => { const s = String(id || ""); return /^[\w-]{20,40}$/.test(s) ? links().doc(s).get() : null; };
@@ -360,7 +364,7 @@ examAppRoutes.post("/login/:id/approve", requireFirebaseAuth, async (req: any, r
     const s = await linkDoc(req.params.id);
     const ok = s && await db().runTransaction(async tx => {
       const d = (await tx.get(s.ref)).data();
-      if (!d || d.exp < Date.now() || d.uid) return false;
+      if (!d || d.exp < Date.now() || d.uid || d.denied) return false;
       tx.update(s.ref, { uid: String(req.user.uid) }); return true;
     });
     return ok ? res.json({ success: true }) : fail(res, 404, "Запрос на вход устарел — начните заново в приложении");
@@ -371,7 +375,7 @@ examAppRoutes.post("/login/claim", async (req: any, res: any) => {
     const s = await linkDoc(req.body?.id);
     const uid = s && await db().runTransaction(async tx => {
       const d = (await tx.get(s.ref)).data();
-      if (!d || d.exp < Date.now() || d.secret !== hash(String(req.body?.secret || ""))) return null;
+      if (!d || d.denied || d.exp < Date.now() || d.secret !== hash(String(req.body?.secret || ""))) return null;
       if (d.uid) tx.delete(s.ref);
       return d.uid || "";
     });
@@ -379,6 +383,33 @@ examAppRoutes.post("/login/claim", async (req: any, res: any) => {
     return res.json({ success: true, token: uid ? await admin.auth().createCustomToken(uid) : null });
   } catch (e) { return oops(res, e); }
 });
+/** Telegram: «/start app_…» — три числа на выбор, верное то, что на экране программы. Угадать чужой вход нельзя. */
+export async function telegramAppLogin(id: string, uid: string | null, chatId: number) {
+  const d = (await linkDoc(id))?.data();
+  if (!d || d.exp < Date.now() || d.uid || d.denied) return sendTelegram(chatId, "Запрос устарел", "Откройте вход в приложении ещё раз.");
+  if (!uid) return sendTelegram(chatId, "Telegram не привязан к аккаунту", "Войдите в приложение другим способом. Привязать: на сайте профиль → «Подключить Telegram».", "/login");
+  const nums = new Set<string>([d.check]); while (nums.size < 3) nums.add(String(randomInt(100, 1000)));
+  const row = [...nums].sort((a, b) => Number(a) - Number(b)).map(n => ({ text: n, data: `ax:${id}:${n}` }));
+  const where = d.platform === "mac" ? " на Mac" : d.platform === "win" ? " на Windows" : "";
+  return sendTelegram(chatId, "Вход в приложение для экзаменов", `Кто-то входит${where} под вашим аккаунтом. Если это вы, нажмите число, которое видите в приложении.`, undefined, [row, [{ text: "Это не я", data: `ax:${id}:no` }]]);
+}
+/** Нажатие числа. true — кнопка наша. */
+export async function onAppLoginCallback(data: string, uid: string | null, cq: any): Promise<boolean> {
+  const m = data.match(/^ax:([\w-]{20,40}):(\d{3}|no)$/); if (!m) return false;
+  const answer = (text: string) => tgCall("answerCallbackQuery", { callback_query_id: cq.id, text });
+  const s = uid ? await linkDoc(m[1]) : null;
+  const out = s && await db().runTransaction(async tx => {
+    const d = (await tx.get(s.ref)).data();
+    if (!d || d.exp < Date.now() || d.uid || d.denied) return "old";
+    // Одна попытка: неверное число закрывает запрос.
+    if (m[2] !== d.check) { tx.update(s.ref, { denied: true }); return m[2] === "no" ? "no" : "wrong"; }
+    tx.update(s.ref, { uid }); return "ok";
+  });
+  const text = out === "ok" ? "Вход подтверждён. Вернитесь в приложение." : out === "wrong" ? "Число не совпало, вход отменён." : out === "no" ? "Вход отменён." : "Запрос устарел.";
+  await tgCall("editMessageText", { chat_id: cq.message?.chat?.id, message_id: cq.message?.message_id, text, reply_markup: { inline_keyboard: [] } });
+  await answer(text);
+  return true;
+}
 examAppRoutes.get("/ping", (_req: any, res: any) => res.json({ success: true, serverNow: Date.now() }));
 /** Свежие установщики: запись server_secrets/exam_app.downloads. */
 examAppRoutes.get("/downloads", async (_req: any, res: any) => {

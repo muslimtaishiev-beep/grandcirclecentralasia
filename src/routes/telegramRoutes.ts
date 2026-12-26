@@ -6,6 +6,7 @@ import { sendTelegram, telegramConfig, tgCall } from "../server/telegram.js";
 import { revokeAllSessions } from "../server/session.js";
 import { timeText } from "../server/loginAlerts.js";
 import { onWatchCallback } from "../server/formWatch.js";
+import { onAppLoginCallback, telegramAppLogin } from "./examProctorRoutes.js";
 
 /**
  * /api/telegram — привязка Telegram сотрудника к его аккаунту и вебхук бота.
@@ -59,6 +60,7 @@ router.post("/webhook", async (req: any, res: any) => {
     const username = String(msg.from?.username || "");
     if (text.startsWith("/start")) {
       const code = text.split(/\s+/)[1] || "";
+      if (code.startsWith("app_")) { await telegramAppLogin(code.slice(4), await uidOfChat(chatId), chatId); return; }
       const ref = CODE.test(code) ? db().collection("telegram_codes").doc(code) : null;
       const c = ref ? (await ref.get()).data() : null;
       if (!c || c.exp < Date.now()) {
@@ -95,7 +97,7 @@ async function onCallback(cq: any) {
   const data = String(cq.data || "");
   const answer = (text: string) => tgCall("answerCallbackQuery", { callback_query_id: cq.id, text });
   const uid = chatId ? await uidOfChat(chatId) : null;
-  if (await onWatchCallback(data, uid, cq)) return;
+  if (await onWatchCallback(data, uid, cq) || await onAppLoginCallback(data, uid, cq)) return;
   const m = data.match(/^lg:(ok|no):(\d{6,12})$/);
   if (!m || !uid) { await answer("Кнопка устарела"); return; }
   const ref = db().collection("login_events").doc(`${uid}_${m[2]}`);

@@ -164,7 +164,7 @@ handle("saveFile", async (name: unknown, text: unknown) => {
   if (r.canceled || !r.filePath) return false;
   await fs.writeFile(r.filePath, String(text)); return true;
 });
-handle("openExternal", (url: unknown) => { if (lockdown.on) throw new Error("Недоступно во время теста"); const u = String(url); if (ours(u)) return shell.openExternal(u); throw new Error("Недоступно"); }, ["student", "staff"]);
+handle("openExternal", (url: unknown) => { if (lockdown.on) throw new Error("Недоступно во время теста"); const u = String(url); if (ours(u) || /^https:\/\/t\.me\/\w{3,40}(\?start=[\w-]{1,64})?$/.test(u)) return shell.openExternal(u); throw new Error("Недоступно"); }, ["student", "staff"]);
 handle("staff", (path: unknown) => { if (lockdown.on) throw new Error("Недоступно во время теста"); openStaff(String(path || "")); });
 handle("reload", async () => { await syncClock(); const w = student; setTimeout(() => { if (w && !w.isDestroyed()) void w.loadURL(wanted).catch(() => {}); }, 50); });
 handle("home", async () => { await syncClock(); void student?.loadURL(wanted).catch(() => {}); });

@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
-import { signInWithCustomToken, signOut } from "firebase/auth";
+import { signInWithCustomToken, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { auth } from "../../../lib/firebase";
+import { loginErrorText } from "../../../lib/loginErrors";
 import { useAuth } from "../../../contexts/AuthContext";
 import { formatCode } from "../../../shared/examSecurity";
 import { call } from "./api";
@@ -62,10 +63,14 @@ function Download() {
   );
 }
 
-/** Вход сотрудника в программе: почта и пароль или обычный браузер (Google внутри чужих программ вход запрещает). */
+interface LoginReq { id: string; secret: string; check: string; telegram: string | null }
+type Way = "phone" | "telegram" | "password";
+
+/** Вход сотрудника в программе: QR для телефона, Telegram, браузер этого компьютера или пароль. Вход запоминается. */
 export function AppStaff() {
   const [look] = useLook(); const go = useNavigate(); const { user, loading } = useAuth();
-  const [req, setReq] = useState<{ id: string; secret: string; check: string } | null>(null);
+  const [way, setWay] = useState<Way>("phone");
+  const [req, setReq] = useState<LoginReq | null>(null);
   const [error, setError] = useState("");
   const [orgs, setOrgs] = useState<{ tenantId: string; tenantName?: string; name?: string }[] | null>(null);
   useEffect(() => {
@@ -78,48 +83,87 @@ export function AppStaff() {
       } catch { setError("Нет связи. Проверьте интернет."); }
     })();
   }, [user, go]);
+  const begin = useCallback(async () => {
+    setError(""); setReq(null);
+    try { setReq(await call<LoginReq>("/api/exam-app/login/start", {})); } catch (e) { setError((e as Error).message); }
+  }, []);
+  useEffect(() => { if (!loading && !user) void begin(); }, [loading, user, begin]);
   useEffect(() => {
     if (!req) return;
+    const from = Date.now(); let busy = false;
     const t = setInterval(async () => {
+      if (busy || document.hidden) return;
+      // Код живёт 10 минут; забытый на экране обновляется сам.
+      if (Date.now() - from > 9.5 * 60_000) { void begin(); return; }
+      busy = true;
       try {
         const r = await call<{ token: string | null }>("/api/exam-app/login/claim", { id: req.id, secret: req.secret });
-        if (r.token) { clearInterval(t); setReq(null); await signInWithCustomToken(auth, r.token); }
-      } catch (e) { if (!(e as { o?: { offline?: boolean } }).o?.offline) { clearInterval(t); setReq(null); setError((e as Error).message); } }
+        if (r.token) { clearInterval(t); await signInWithCustomToken(auth, r.token); }
+      } catch (e) { if (!(e as { o?: { offline?: boolean } }).o?.offline) { clearInterval(t); setReq(null); setError("Вход отменён или устарел."); } }
+      finally { busy = false; }
     }, 2500);
     return () => clearInterval(t);
-  }, [req]);
-  const viaBrowser = async () => {
-    setError("");
-    try {
-      const r = await call<{ id: string; secret: string; check: string }>("/api/exam-app/login/start", {});
-      setReq(r);
-      const url = `${window.location.origin}/app/link?id=${r.id}`;
-      const app = bridge(); if (app) await app.openExternal(url); else window.open(url, "_blank", "noopener");
-    } catch (e) { setError((e as Error).message); }
-  };
+  }, [req, begin]);
+  const site = req ? `${window.location.origin}/app/link?id=${req.id}` : "";
+  const open = (url: string) => { const app = bridge(); if (app) void app.openExternal(url); else window.open(url, "_blank", "noopener"); };
+  if (loading) return <Page look={look}>{null}</Page>;
+  if (user) return (
+    <Page look={look}>
+      <h1>{orgs && orgs.length > 1 ? "Выберите организацию" : "Вход для сотрудника"}</h1>
+      <div className="mt-6 grid gap-2 justify-items-start">
+        {orgs?.map(o => <Link key={o.tenantId} className="ex-btn w-full" to={`/workspace/${o.tenantId}/exams?tab=live`}>{o.tenantName || o.name || o.tenantId}</Link>)}
+        {orgs && !orgs.length && <p>У этого аккаунта нет организаций.</p>}
+        {error && <p className="ex-warn" role="alert">{error}</p>}
+        <button className="ex-link mt-2" onClick={() => void signOut(auth)}>Войти под другим аккаунтом</button>
+      </div>
+    </Page>
+  );
+  const ways: [Way, string][] = [["phone", "Телефон"], ...(req?.telegram ? [["telegram", "Telegram"] as [Way, string]] : []), ["password", "Пароль"]];
   return (
     <Page look={look}>
       <h1>Вход для сотрудника</h1>
-      {loading ? null : user ? (
-        <div className="mt-6 space-y-2">
-          {orgs?.map(o => <Link key={o.tenantId} className="ex-btn w-full" to={`/workspace/${o.tenantId}/exams?tab=live`}>{o.tenantName || o.name || o.tenantId}</Link>)}
-          {orgs && !orgs.length && <p>У этого аккаунта нет организаций.</p>}
-          <button className="ex-link" onClick={() => void signOut(auth)}>Выйти</button>
-        </div>
-      ) : req ? (
-        <div className="mt-6 space-y-3">
-          <p>Подтвердите вход в браузере. Там должно быть это число:</p>
-          <p className="ex-num text-5xl font-semibold">{req.check}</p>
-          <button className="ex-link" onClick={() => setReq(null)}>Отмена</button>
-        </div>
-      ) : (
-        <div className="mt-6 grid gap-2">
-          <button className="ex-btn primary" onClick={viaBrowser}>Войти через браузер</button>
-          <Link className="ex-btn" to="/login?next=/app/staff">Почта и пароль</Link>
-        </div>
-      )}
-      {error && <p className="ex-warn mt-4" role="alert">{error}</p>}
+      <div role="tablist" className="flex gap-6 mt-6 border-b" style={{ borderColor: "var(--ex-line)" }}>
+        {ways.map(([k, l]) => <button key={k} role="tab" aria-selected={way === k} className="pb-2 -mb-px border-b-2" style={{ borderColor: way === k ? "var(--ex-accent)" : "transparent", fontWeight: way === k ? 600 : 400 }} onClick={() => setWay(k)}>{l}</button>)}
+      </div>
+      <div className="mt-6 min-h-[330px]">
+        {way === "password" ? <PasswordForm /> : req ? (
+          <div className="flex flex-wrap gap-8 items-start">
+            <Qr value={way === "telegram" ? req.telegram! : site} />
+            <div className="flex-1 min-w-[200px] space-y-4">
+              <p>{way === "telegram" ? "Наведите камеру телефона на код. В чате с ботом нажмите это число:" : "Наведите камеру телефона на код и подтвердите вход. Число должно совпасть:"}</p>
+              <p className="ex-num text-5xl font-semibold">{req.check}</p>
+              <button className="ex-btn" onClick={() => open(way === "telegram" ? req.telegram! : site)}>{way === "telegram" ? "Открыть Telegram здесь" : "Открыть в браузере здесь"}</button>
+              {way === "phone" && <CopyLink url={site} />}
+            </div>
+          </div>
+        ) : error ? <div className="space-y-4"><p className="ex-warn" role="alert">{error}</p><button className="ex-btn" onClick={() => void begin()}>Новый код</button></div> : <p className="ex-muted">Загружаем…</p>}
+      </div>
     </Page>
+  );
+}
+function Qr({ value }: { value: string }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => { let on = true; void import("qrcode").then(q => q.toDataURL(value, { width: 440, margin: 2, errorCorrectionLevel: "M" })).then(u => { if (on) setSrc(u); }); return () => { on = false; }; }, [value]);
+  return <div className="w-[220px] h-[220px] border rounded bg-white" style={{ borderColor: "var(--ex-line)" }}>{src && <img src={src} alt="QR-код для входа" className="w-full h-full" />}</div>;
+}
+function CopyLink({ url }: { url: string }) {
+  const [done, setDone] = useState(false);
+  return <button className="ex-link block" onClick={() => void navigator.clipboard.writeText(url).then(() => { setDone(true); setTimeout(() => setDone(false), 2000); }).catch(() => {})}>{done ? "Скопировано" : "Скопировать ссылку"}</button>;
+}
+function PasswordForm() {
+  const [email, setEmail] = useState(""); const [pass, setPass] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
+  const enter = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setError("");
+    try { await signInWithEmailAndPassword(auth, email.trim(), pass); }
+    catch (x) { setError(loginErrorText((x as { code?: string }).code, "ru") || (x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={enter} className="space-y-4">
+      <label className="block"><span className="ex-muted text-sm">Почта</span><input className="ex-input mt-1" type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)} autoFocus /></label>
+      <label className="block"><span className="ex-muted text-sm">Пароль</span><input className="ex-input mt-1" type="password" autoComplete="current-password" required value={pass} onChange={e => setPass(e.target.value)} /></label>
+      {error && <p className="ex-warn text-sm" role="alert">{error}</p>}
+      <button className="ex-btn primary" disabled={busy}>{busy ? "Входим…" : "Войти"}</button>
+    </form>
   );
 }
 
