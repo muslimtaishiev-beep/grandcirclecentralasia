@@ -16,6 +16,8 @@ import { loadWork, saveWork } from "./store";
 if (TEST && process.env.SFF_DATA) app.setPath("userData", process.env.SFF_DATA);
 if (PLATFORM === "mac") app.commandLine.appendSwitch("use-mock-keychain"); // без окна «пароль от связки ключей»
 app.setAppUserModelId("com.studyfree.exam");
+// С ключами отладки программой можно управлять снаружи — в обычной сборке с ними не запускаемся.
+if (!TEST && (process.argv.some(x => /^--(remote-debugging|inspect|js-flags|load-extension|proxy|host-r|ignore-cert|disable-web-security)/i.test(x)) || app.commandLine.hasSwitch("remote-debugging-port") || app.commandLine.hasSwitch("remote-debugging-pipe"))) process.exit(1);
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 const OFFLINE = pathToFileURL(join(__dirname, "offline.html")).href;
