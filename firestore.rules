@@ -143,6 +143,8 @@ service cloud.firestore {
       match /exams/{d}             { allow read, write: if false; }
       match /exam_attempts/{d}     { allow read, write: if false; }
       match /exam_evidence/{d}     { allow read, write: if false; }
+      match /exam_frames/{d}       { allow read, write: if false; }
+      match /exam_guards/{d}       { allow read, write: if false; }
       match /exam_photos/{d}       { allow read, write: if false; }
       match /exam_live/{d}         { allow read, write: if false; }
       match /exam_telemetry/{d}    { allow read, write: if false; }

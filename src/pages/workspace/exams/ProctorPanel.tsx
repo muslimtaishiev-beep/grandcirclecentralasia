@@ -13,8 +13,42 @@ import { AttemptCode } from "./proctorTools";
  * Работа глазами проктора: действия, лента событий, время по вопросам и
  * копии ответов. Одна панель для «Сейчас» и для карточки работы.
  */
-export interface PanelWork { id: string; name: string; shortId: string; examTitle: string; status: "in_progress" | "finished" | "annulled"; paused: boolean; started: boolean }
+export interface PanelWork { id: string; name: string; shortId: string; examTitle: string; status: "in_progress" | "finished" | "annulled"; paused: boolean; started: boolean; camera?: "on" | "off" | "none" }
 interface Backup { id: string; at: number; reason: string; by: string; answered: number; status: string }
+
+/** Последние кадры камер выбранных работ; обновляются раз в 10 секунд. */
+export function useFrames(api: Api, ids: string[]) {
+  const [frames, setFrames] = useState<Record<string, { at: number; dataUrl: string }>>({}); const [skew, setSkew] = useState(0);
+  const key = ids.join(",");
+  useEffect(() => {
+    if (!key) return;
+    let on = true; const load = () => api(`/frames?ids=${key}`).then(j => { if (on) { setFrames(j.frames); setSkew(j.now - Date.now()); } }).catch(() => {});
+    void load(); const t = setInterval(load, 10_000);
+    return () => { on = false; clearInterval(t); };
+  }, [api, key]);
+  return { frames, now: Date.now() + skew };
+}
+export function Frame({ f, now, name }: { f?: { at: number; dataUrl: string }; now: number; name: string }) {
+  const old = f ? now - f.at : 0;
+  return (
+    <div className="relative aspect-[4/3] bg-[var(--bg-surface-hover)] rounded overflow-hidden">
+      {f ? <img src={f.dataUrl} alt={`Камера: ${name}`} className={`w-full h-full object-cover ${old > 40_000 ? "opacity-40" : ""}`} /> : <span className="absolute inset-0 grid place-items-center text-xs text-[var(--text-muted)]">Нет изображения</span>}
+      {f && old > 40_000 && <span className="absolute left-1 bottom-1 text-xs px-1 rounded bg-[var(--bg-surface)]">{durationText(old)} назад</span>}
+    </div>
+  );
+}
+function Camera({ api, id }: { api: Api; id: string }) {
+  const { frames, now } = useFrames(api, [id]);
+  const [shots, setShots] = useState<{ type: string; dataUrl: string }[]>([]);
+  useEffect(() => { let on = true; const load = () => api(`/attempts/${id}/evidence`).then(j => { if (on) setShots(j.snapshots); }).catch(() => {}); void load(); const t = setInterval(load, 20_000); return () => { on = false; clearInterval(t); }; }, [api, id]);
+  return (
+    <section className="space-y-2">
+      <Frame f={frames[id]} now={now} name="ученик" />
+      {shots.length > 0 && <details><summary className="text-sm text-[var(--text-muted)] cursor-pointer">Снимки нарушений: {shots.length}</summary>
+        <div className="grid grid-cols-3 gap-2 mt-2">{shots.map((s, i) => <figure key={i}><img src={s.dataUrl} alt="" className="w-full rounded" /><figcaption className="text-xs text-[var(--text-muted)]">{EVENT_LABEL[s.type] || s.type}</figcaption></figure>)}</div></details>}
+    </section>
+  );
+}
 
 const at = (ms: number) => new Date(ms).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 export const SEV: Record<Severity, { l: string; c: string }> = { HIGH: { l: "Серьёзное", c: "text-rose-700 dark:text-rose-400 font-semibold" }, MEDIUM: { l: "Среднее", c: "text-amber-800 dark:text-amber-400" }, LOW: { l: "Мелкое", c: "text-[var(--text-muted)]" }, INFO: { l: "", c: "text-[var(--text-muted)]" } };
@@ -78,6 +112,8 @@ export default function ProctorPanel({ api, work, canReview, onClose, onChanged,
             </section>
           )}
           {canReview && work.status === "annulled" && <Button disabled={busy} onClick={() => act("restore", {}, "Дисквалификация отменена")}>Отменить дисквалификацию</Button>}
+
+          {running && work.camera && work.camera !== "none" && <Camera api={api} id={work.id} />}
 
           <section>
             <div className="text-sm text-[var(--text-main)]">Внимание: <b>{ATTENTION_LABEL[attention.level].toLowerCase()}</b></div>

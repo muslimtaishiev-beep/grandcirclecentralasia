@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowDown, ArrowUp, Loader2, MessageSquare, MoreHorizontal, Pause, Play, Plus, Settings2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Loader2, MessageSquare, MoreHorizontal, Pause, Play, Plus, Settings2, Video } from "lucide-react";
 import { Button, confirmDialog, toast } from "../../../components/ui";
 import { useLive } from "../../../lib/useLive";
 import { ATTENTION_LABEL, durationText, EVENT_LABEL, type AttentionLevel, type Counts, type SessionEvent } from "../../../shared/examSecurity";
@@ -9,7 +9,7 @@ import type { Row as Applicant } from "../admissions/admissionApi";
 import { card, input } from "../journals/components/ui";
 import AttemptViewer from "./AttemptViewer";
 import type { Api, ExamListItem } from "./examApi";
-import ProctorPanel, { SEV } from "./ProctorPanel";
+import ProctorPanel, { Frame, SEV, useFrames } from "./ProctorPanel";
 import { AlertDrop, Drop, ProctorCode } from "./proctorTools";
 
 /**
@@ -39,7 +39,7 @@ const COLS: { id: ColId; label: string; on: boolean; sort: (r: LiveRow, t: numbe
   { id: "last", label: "Последнее событие", on: true, sort: r => -(r.lastEvent?.at || 0) }, { id: "device", label: "Устройство", on: false, sort: r => r.platform }, { id: "battery", label: "Заряд", on: false, sort: r => r.battery ?? 101 },
   { id: "camera", label: "Камера", on: false, sort: r => r.camera }, { id: "started", label: "Начал", on: false, sort: r => r.startedAt },
 ];
-interface View { cols: ColId[]; dense: boolean; sort: ColId | "name"; desc: boolean }
+interface View { cols: ColId[]; dense: boolean; cams?: boolean; sort: ColId | "name"; desc: boolean }
 const VIEW_KEY = "exam_live_view";
 const readView = (): View => {
   const def: View = { cols: COLS.filter(c => c.on).map(c => c.id), dense: false, sort: "attention", desc: false };
@@ -102,7 +102,7 @@ export default function LiveTab({ api, admApi, tenant }: { api: Api; admApi: Api
       let ok = 0; const bad: string[] = [];
       for (const [id, ids] of by) { const j = await api(`/exams/${id}/live`, { method: "POST", body: JSON.stringify({ action, ids, ...extra }) }); ok += j.ok; bad.push(...(j.errors || []).map((e: { error: string }) => e.error)); }
       if (ok) toast.success(`${done}: ${ok}`); if (bad.length) toast.error(bad[0]); if (!ok && !bad.length) toast(`Некому: ${done.toLowerCase()}`);
-      setPicked(new Set()); await load();
+      setPicked(new Set()); void load();
     } catch (e: any) { toast.error(e.message); } finally { setBusy(false); }
   };
   const toggleCol = (id: ColId) => setView(v => ({ ...v, cols: v.cols.includes(id) ? v.cols.filter(c => c !== id) : COLS.map(c => c.id).filter(c => c === id || v.cols.includes(c)) }));
@@ -142,6 +142,7 @@ export default function LiveTab({ api, admApi, tenant }: { api: Api; admApi: Api
       <button className="inline-flex items-center gap-1 hover:text-[var(--text-main)]" onClick={() => setView(v => ({ ...v, sort: id, desc: v.sort === id ? !v.desc : false }))}>{label}{view.sort === id && (view.desc ? <ArrowDown className="w-3 h-3" /> : <ArrowUp className="w-3 h-3" />)}</button>
     </th>
   );
+  const withCam = rows.filter(r => r.camera !== "none"), cams = !!view.cams && canReview && withCam.length > 0;
   const who = picked.size ? `Отмечено: ${picked.size}` : "Все";
   return (
     <div className="space-y-6">
@@ -152,9 +153,10 @@ export default function LiveTab({ api, admApi, tenant }: { api: Api; admApi: Api
           </select>
           {live.length > 0 && <input className={`${input} !w-52`} value={q} onChange={e => setQ(e.target.value)} placeholder="Имя или номер работы" />}
           <div className="ml-auto flex flex-wrap gap-2">
+            {canReview && withCam.length > 0 && <Button size="sm" aria-pressed={cams} icon={<Video className="w-3.5 h-3.5" />} onClick={() => setView(v => ({ ...v, cams: !cams }))}>{cams ? "Таблица" : "Камеры"}</Button>}
             {canReview && <ProctorCode api={api} />}
             {canReview && <AlertDrop api={api} />}
-            <Drop label="Таблица" icon={<Settings2 className="w-3.5 h-3.5" />} width={240}>
+            <Drop label="Столбцы" icon={<Settings2 className="w-3.5 h-3.5" />} width={240}>
               {() => <div className="space-y-1.5 text-sm">{COLS.map(c => <label key={c.id} className="flex items-center gap-2"><input type="checkbox" checked={view.cols.includes(c.id)} onChange={() => toggleCol(c.id)} />{c.label}</label>)}<label className="flex items-center gap-2 pt-2 mt-2 border-t border-[var(--border-color)]"><input type="checkbox" checked={view.dense} onChange={e => setView(v => ({ ...v, dense: e.target.checked }))} />Плотные строки</label></div>}
             </Drop>
           </div>
@@ -183,7 +185,7 @@ export default function LiveTab({ api, admApi, tenant }: { api: Api; admApi: Api
           </div>
         )}
         {error && <div className="text-sm text-rose-600">{error}</div>}
-        {!rows.length ? <p className="py-12 text-center text-sm text-[var(--text-muted)]">{live.length ? "Никого не найдено" : "Сейчас никто не пишет тест"}</p> : (
+        {!rows.length ? <p className="py-12 text-center text-sm text-[var(--text-muted)]">{live.length ? "Никого не найдено" : "Сейчас никто не пишет тест"}</p> : cams ? <Cameras api={api} rows={withCam} onOpen={id => setParam("student", id)} /> : (
           <div className="overflow-x-auto border border-[var(--border-color)] rounded-md bg-[var(--bg-surface)]">
             <table className="w-full text-sm tabular-nums text-[var(--text-main)]">
               <thead className="text-xs text-[var(--text-muted)] border-b border-[var(--border-color)]"><tr>
@@ -222,9 +224,25 @@ export default function LiveTab({ api, admApi, tenant }: { api: Api; admApi: Api
       )}
 
       {open && !full && <ProctorPanel api={api} canReview={canReview} onClose={() => { setParam("student", ""); setLast(null); }} onChanged={load} onOpenWork={() => setFull(open)}
-        work={{ id: open.id, name: open.name, shortId: open.shortId, examTitle: open.examTitle, status: (live || []).some(r => r.id === open.id) ? "in_progress" : "finished", paused: !!open.pause, started: !open.waitingStart }} />}
+        work={{ id: open.id, name: open.name, shortId: open.shortId, examTitle: open.examTitle, status: (live || []).some(r => r.id === open.id) ? "in_progress" : "finished", paused: !!open.pause, started: !open.waitingStart, camera: open.camera }} />}
       {full && <AttemptViewer tenant={tenant} attemptId={full.id} examId={full.examId} onClose={() => setFull(null)} onChanged={load} />}
       {missing && <AttemptViewer tenant={tenant} attemptId={student} examId={examId} onClose={() => setParam("student", "")} onChanged={load} />}
+    </div>
+  );
+}
+
+/** Все камеры сразу: последний кадр каждого, нарушения подписаны. */
+function Cameras({ api, rows, onOpen }: { api: Api; rows: LiveRow[]; onOpen: (id: string) => void }) {
+  const { frames, now } = useFrames(api, rows.slice(0, 60).map(r => r.id).sort());
+  return (
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+      {rows.slice(0, 60).map(r => (
+        <button key={r.id} className={`text-left rounded-md border p-1.5 bg-[var(--bg-surface)] hover:border-[var(--accent)] ${r.attention === "high" ? "border-rose-600" : "border-[var(--border-color)]"}`} onClick={() => onOpen(r.id)}>
+          <Frame f={frames[r.id]} now={now} name={r.name} />
+          <span className="block mt-1.5 text-sm font-medium truncate text-[var(--text-main)]">{r.name}</span>
+          <span className={`block text-xs truncate ${r.attention === "low" ? "text-[var(--text-muted)]" : SEV[r.attention === "high" ? "HIGH" : "MEDIUM"].c}`}>{r.link === "off" ? "нет связи" : r.lastEvent && r.lastEvent.s !== "INFO" ? EVENT_LABEL[r.lastEvent.t] || r.lastEvent.t : `вопрос ${r.qNo || 1}`}</span>
+        </button>
+      ))}
     </div>
   );
 }

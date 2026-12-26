@@ -224,6 +224,7 @@ export default function ExamTake({ resultMode = false }: { resultMode?: boolean 
     v.srcObject = stream; void v.play().catch(() => {}); startedAt.current ||= Date.now(); setCamOk(true);
   }, [phase, proctorOn, stream]);
   const proctor = useProctoringEngine(videoRef, canvasRef, camOk, undefined, {
+    enabled: proctorOn && phase !== "final" && !resultMode,
     detectors: info?.exam.proctoring.detectors,
     // Уход из окна и вставку записывает защита окна — второй раз не нужно.
     suppressEvents: ["TAB_SWITCH", "PASTE_DETECTED"],
@@ -257,7 +258,7 @@ export default function ExamTake({ resultMode = false }: { resultMode?: boolean 
     watchAway: !!security && (security.fullscreen || (proctorOn && !!info?.exam.proctoring.tabSwitch)),
     push: e => { if (!stateRef.current?.pause) beat.push(e, true); },
   });
-  useEmergencyKey(() => { if (phase === "exam" && !gone) setEmergency(true); });
+  useEmergencyKey(() => { if ((phase === "exam" || (phase === "welcome" && app)) && !gone) setEmergency(true); });
 
   // Команды проктора. Выполненный перезапуск запоминается: второй раз не сработает.
   const { setAck } = beat; const beatNow = beat.beat;
@@ -300,10 +301,25 @@ export default function ExamTake({ resultMode = false }: { resultMode?: boolean 
         const k = Math.min(1, 640 / v.videoWidth);
         c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
         c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
-        snaps.current.push({ type: ev.type, atMs: ev.timestamp, dataUrl: c.toDataURL("image/jpeg", 0.6) });
+        const shot = { type: ev.type, atMs: ev.timestamp, dataUrl: c.toDataURL("image/jpeg", 0.6) };
+        snaps.current.push(shot);
+        // Проктор видит снимок сразу; в конце весь протокол уйдёт ещё раз — на случай, если этот не дошёл.
+        void post("/frame", { token: tokenRef.current, shot }).catch(() => {});
       } catch { /* кадр не снялся — экзамен важнее */ }
     }
-  }, [proctor.events, live]);
+  }, [proctor.events, live, post]);
+  // Кадр для проктора раз в 15 секунд; на сервере лежит только последний.
+  useEffect(() => {
+    if (!live || !camOk) return;
+    const send = () => {
+      const v = videoRef.current; if (!v?.videoWidth || document.hidden) return;
+      const c = document.createElement("canvas"); c.width = 320; c.height = Math.round(320 * v.videoHeight / v.videoWidth);
+      c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
+      void post("/frame", { token: tokenRef.current, frame: c.toDataURL("image/jpeg", 0.55) }).catch(() => {});
+    };
+    const first = setTimeout(send, 2500), t = setInterval(send, 15_000);
+    return () => { clearTimeout(first); clearInterval(t); };
+  }, [live, camOk, post]);
   const reported = useRef(false);
   reportRef.current = async () => {
     if (!proctorOn || reported.current || !token || (!startedAt.current && !camFail)) return;
@@ -415,7 +431,8 @@ export default function ExamTake({ resultMode = false }: { resultMode?: boolean 
   if (phase === "welcome" && state) return (
     <>
       <Welcome info={info} state={state} look={look} onLook={() => setLookOpen(true)} stream={stream} camFail={camFail} openCamera={openCamera} needCamera={proctorOn || info.exam.registration.photo}
-        onPhoto={photo => post("/photo", { token, photo })} onBegin={begin} error={error} busy={busy} />
+        onPhoto={photo => post("/photo", { token, photo })} onBegin={begin} onLock={() => void lockApp().catch(() => {})} error={error} busy={busy} />
+      {emergency && <Emergency code={C} token={token} offline={offline} onClose={() => setEmergency(false)} onDone={a => { setEmergency(false); if (a === "restart") restartPage(); else void sync(); }} />}
       {panel}
     </>
   );
@@ -431,13 +448,13 @@ export default function ExamTake({ resultMode = false }: { resultMode?: boolean 
           layout={info.exam.layout === "list" ? "list" : "paged"} answers={answers} onAnswer={setAnswer} marks={marks} setMarks={setMarks} save={saveState} busy={busy} error={error}
           banner={banner || (beat.lost && !linkPause ? "Нет связи. Ответы сохраняются на устройстве и отправятся сами." : null)} live={live && !veil}
           onTrack={beat.addTrack} onPlace={x => { place.current = x; }} onFinish={() => void finishSection(false)} onLook={() => setLookOpen(true)} onCall={callProctor} called={called}
+          camera={!proctorOn ? null : camOk ? "Камера включена" : camFail ? "Камера недоступна" : "Включаем камеру"}
           onRestart={() => { beat.push({ t: "RELOAD" }); void flush().finally(() => beatNow().finally(restartPage)); }} onEmergency={() => setEmergency(true)} />}
       </div>
       {proctorOn && (
-        <div className="fixed right-3 bottom-20 z-30 w-28 border rounded overflow-hidden pointer-events-none" style={{ borderColor: "var(--ex-line)", background: "var(--ex-bg)" }}>
-          <video ref={videoRef} muted playsInline className={`w-full h-20 object-cover -scale-x-100 bg-black ${camOk ? "" : "hidden"}`} />
-          <canvas ref={canvasRef} className="hidden" />
-          {!camOk && <p className="text-xs p-2">{camFail ? "Камера недоступна" : "Включаем камеру…"}</p>}
+        // Ученик себя не видит: видео нужно только для проверки кадра и снимков проктору. display:none остановил бы его.
+        <div className="fixed bottom-0 left-0 w-px h-px overflow-hidden opacity-0 pointer-events-none" aria-hidden>
+          <video ref={videoRef} muted playsInline className="w-40 h-24" /><canvas ref={canvasRef} className="hidden" />
         </div>
       )}
       {proctorOn && camFail && !veil && <button className="ex-btn small fixed right-3 bottom-[70px] z-30" onClick={() => void openCamera()}>Включить камеру</button>}

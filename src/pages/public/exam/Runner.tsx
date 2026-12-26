@@ -44,7 +44,8 @@ export default function Runner(p: {
   onTrack: (id: string, d: { ms?: number; visits?: number; first?: number; burst?: boolean }) => void;
   onPlace: (x: { qid: string; qNo: number }) => void;
   onFinish: () => void; onLook: () => void; onCall: () => void; onRestart: () => void; onEmergency: () => void; called: boolean;
-  camera?: React.ReactNode;
+  /** Состояние камеры словами; само изображение видит только проктор. */
+  camera?: string | null;
 }) {
   const { sec, answers, marks, setMarks, layout } = p;
   const qs = sec.questions;
@@ -165,7 +166,6 @@ export default function Runner(p: {
           ) : layout === "list" ? <div className="space-y-10">{qs.map(card)}</div> : q ? card(q, at) : null}
         </div>
       </main>
-      {p.camera}
 
       {map && (
         <div className="ex-dim" style={{ zIndex: 50, placeItems: "end center" }} onClick={() => setMap(false)}>
@@ -178,7 +178,7 @@ export default function Runner(p: {
       )}
       <footer className="shrink-0 border-t pb-[env(safe-area-inset-bottom)]" style={{ borderColor: "var(--ex-line)" }}>
         <div className="px-4 lg:px-6 h-16 flex items-center gap-2 justify-between">
-          <span className={`hidden md:block text-[13px] w-48 ${p.save === "offline" ? "ex-warn" : "ex-muted"}`} role="status">{p.save === "saved" ? "Ответы сохранены" : p.save === "saving" ? "Сохраняем…" : "Сохранено на устройстве"}</span>
+          <span className={`hidden md:block text-[13px] w-48 ${p.save === "offline" ? "ex-warn" : "ex-muted"}`} role="status">{p.save === "saved" ? "Ответы сохранены" : p.save === "saving" ? "Сохраняем…" : "Сохранено на устройстве"}{p.camera && <span className="block ex-muted">{p.camera}</span>}</span>
           <button className="ex-btn ex-num" onClick={() => setMap(true)} aria-haspopup="dialog">{review ? "Все вопросы" : <><span className="hidden sm:inline">Вопрос </span>{at + 1} из {qs.length}</>}<ChevronUp className="w-4 h-4" /></button>
           <div className="flex gap-2 md:w-48 justify-end">
             <button className="ex-btn" disabled={!review && at === 0} onClick={() => (review ? setReview(false) : go(at - 1))}>Назад</button>

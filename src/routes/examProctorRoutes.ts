@@ -98,6 +98,23 @@ router.get("/:tenantId/attempts/:aid/timeline", ...review, checkIds, async (req:
   } catch (e) { return oops(res, e); }
 });
 
+/** Последние кадры камер: ?ids=a,b. Кадр сданной или давно молчащей работы не показывается и стирается. */
+router.get("/:tenantId/frames", ...review, async (req: any, res: any) => {
+  try {
+    const t = req.params.tenantId;
+    const ids = [...new Set(String(req.query.ids || "").split(",").filter(x => /^[\w-]{4,64}$/.test(x)))].slice(0, 60);
+    if (!ids.length) return res.json({ success: true, frames: {}, now: Date.now() });
+    const [fs, as] = await Promise.all([db().getAll(...ids.map(id => tcol(t, "exam_frames").doc(id))), db().getAll(...ids.map(id => tcol(t, "exam_attempts").doc(id)), { fieldMask: ["status"] })]);
+    const frames: Record<string, { at: number; dataUrl: string }> = {};
+    for (const [i, d] of fs.entries()) {
+      if (!d.exists) continue;
+      if (as[i].data()?.status !== "in_progress") { void d.ref.delete().catch(() => {}); continue; }
+      frames[d.id] = { at: d.data()!.at, dataUrl: d.data()!.dataUrl };
+    }
+    return res.json({ success: true, frames, now: Date.now() });
+  } catch (e) { return oops(res, e); }
+});
+
 /** Сводка по экзамену: время и правки по вопросам, внимание по каждому, похожие работы. */
 router.get("/:tenantId/exams/:id/insights", ...review, checkIds, async (req: any, res: any) => {
   try {

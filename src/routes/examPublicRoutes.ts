@@ -8,7 +8,7 @@ import { notifyEvent } from "../server/notify.js";
 import type { PermissionKey } from "../shared/permissions.js";
 import { Router } from "express";
 import admin from "firebase-admin";
-import { randomBytes, randomInt } from "crypto";
+import { createHash, randomBytes, randomInt } from "crypto";
 import { checkTenantOpen } from "../server/tenantAccess.js";
 import { pinMatches } from "../shared/pin.js";
 import { tenantLogos } from "../shared/legal.js";
@@ -59,6 +59,23 @@ export async function resolve(code: string): Promise<{ tenant: any; exam: Exam }
   if (!s.exists || s.data()?.archived) return { error: "Экзамен не найден", status: 404 };
   if (s.data()?.settings?.paper === true) return { error: "Этот тест пишут на бумаге в школе — онлайн он не открывается", status: 409 };
   return { tenant: gate.tenant, exam: { ...(s.data() as Exam), id: s.id } };
+}
+
+/**
+ * То же для частых запросов идущего теста (сигнал, ответы, кадр камеры):
+ * настройки экзамена помнятся 10 секунд. Иначе сто учеников каждую секунду
+ * заново читали бы одно и то же. Вход, старт и сдача раздела — всегда свежие.
+ */
+const hot = new Map<string, { at: number; v: ReturnType<typeof resolve> }>();
+function resolveHot(code: string): ReturnType<typeof resolve> {
+  const now = Date.now(), c = hot.get(code);
+  if (c && now - c.at < 10_000) return c.v;
+  if (hot.size > 500) hot.clear();
+  const v = resolve(code);
+  hot.set(code, { at: now, v });
+  // Отказ и сбой не запоминаем.
+  v.then(r => { if ("error" in r) hot.delete(code); }, () => hot.delete(code));
+  return v;
 }
 
 const orgView = (t: any) => ({ id: str(t?.id, 80), name: str(t?.name, 120), consentText: str(t?.workspaceConfig?.registration?.consentText, 1200), ...tenantLogos(t) });
@@ -337,8 +354,11 @@ function pinOk(exam: Exam, req: any, res: any): boolean {
  * «одна идущая работа» — в транзакции. Общая для регистрации по ссылке и
  * для входа по направлению (там identity — поступающий, а не ФИО+телефон).
  */
+/** Отпечаток устройства: ответ на «Продолжить» потерялся в пути — повтор с того же устройства вернёт ту же работу. */
+const deviceHash = (exam: Exam, req: any) => (/^[\w-]{8,64}$/.test(String(req.body?.device || "")) ? createHash("sha256").update(`${exam.id}|${req.body.device}`).digest("hex").slice(0, 32) : null);
+
 async function createAttempt(exam: Exam, tenant: any, student: Attempt["student"], identity: string, req: any, extra: Record<string, unknown> = {}):
-  Promise<{ error: string; status: number } | { attempt: Full }> {
+  Promise<{ error: string; status: number } | { attempt: Full; resumed?: boolean }> {
   const t = exam.tenantId; const acc = exam.settings.access;
     const ids = [...new Set(exam.sections.map(s => s.disciplineId))];
     const bank: BankQuestion[] = [];
@@ -384,8 +404,8 @@ async function createAttempt(exam: Exam, tenant: any, student: Attempt["student"
     const token = randomBytes(24).toString("base64url");
     const ref = col(t, "exam_attempts").doc();
     const app = await appOf(req);
-    const attempt: Full & { identity: string; consent: object; app: object | null } = {
-      app,
+    const attempt: Full & { identity: string; consent: object; app: object | null; device: string | null } = {
+      app, device: deviceHash(exam, req),
       id: ref.id, tenantId: t, examId: exam.id, examTitle: exam.title, shortId, token, identity,
       student, status: "in_progress", startedAt: now, finishedAt: null, current: 0, sections, questions,
       answers: {}, result: null, review: { status: "none", overrides: {}, notes: {} },
@@ -400,17 +420,29 @@ async function createAttempt(exam: Exam, tenant: any, student: Attempt["student"
     // «Начать» не создадут две работы и не потратят одно разрешение дважды.
     // Считаются все неаннулированные попытки, в том числе заменённые
     // пересдачей: иначе при лимите 2 пересдавать можно было бесконечно.
-    const refused = await db().runTransaction(async tx => {
-      const prev = await tx.get(col(t, "exam_attempts").where("examId", "==", exam.id).where("identity", "==", identity));
+    // Замок — свой документ на ученика и экзамен. Запрос по работам внутри
+    // транзакции запирал бы все работы экзамена: когда зал входил разом,
+    // из ста человек восемьдесят получали ошибку.
+    const guard = col(t, "exam_guards").doc(createHash("sha256").update(`${exam.id}|${identity}`).digest("hex").slice(0, 40));
+    const device = deviceHash(exam, req);
+    const refused = await db().runTransaction(async (tx): Promise<string | Full | null> => {
+      await tx.get(guard);
+      const prev = await col(t, "exam_attempts").where("examId", "==", exam.id).where("identity", "==", identity).get();
       const alive = prev.docs.map(d => ({ ...(d.data() as Full), id: d.id })).filter(a => a.status !== "annulled");
+      // Запись прошла, а подтверждение потерялось: транзакция повторяется и видит собственную работу.
+      if (alive.some(a => a.id === ref.id)) return null;
+      const mine = device && alive.find(a => a.status === "in_progress" && (a as any).device === device);
+      if (mine) return mine;
       if (alive.some(a => a.status === "in_progress")) return "У вас уже начата работа на другом устройстве. Продолжите там или обратитесь к организатору.";
       const grant = alive.find(a => a.retakeAllowed);
       if (alive.length >= acc.maxAttempts && !grant) return "Вы уже сдавали этот экзамен. Если нужна пересдача — обратитесь к организатору.";
       if (alive.length >= acc.maxAttempts && grant) tx.update(col(t, "exam_attempts").doc(grant.id), { retakeAllowed: false });
+      tx.set(guard, { examId: exam.id, attemptId: ref.id, at: now });
       tx.set(ref, JSON.parse(JSON.stringify(attempt)));
       return null;
     });
-    if (refused) return { error: refused, status: 409 };
+    if (typeof refused === "string") return { error: refused, status: 409 };
+    if (refused) return { attempt: refused, resumed: true };
     await bumpLive(t, attempt.applicantId ? ["exams", "admissions"] : ["exams"], attempt.applicantId || attempt.id);
     await notifyTestStep(t, exam, attempt, "start", exam.title);
   return { attempt };
@@ -450,7 +482,8 @@ router.post("/:code/start", async (req: any, res: any) => {
       : null;
     if (card) {
       const live = await col(exam.tenantId, "exam_attempts").where("examId", "==", exam.id).where("applicantId", "==", card.id).where("status", "==", "in_progress").limit(1).get();
-      if (!live.empty) return fail(res, 409, "Работа уже начата на другом устройстве. Продолжите там или обратитесь к организатору.");
+      const dev = deviceHash(exam, req);
+      if (!live.empty && !(dev && live.docs[0].data().device === dev)) return fail(res, 409, "Работа уже начата на другом устройстве. Продолжите там или обратитесь к организатору.");
     }
     // Ответы на вопросы анкеты кандидата едут в работе и попадут в карточку, когда работа привяжется к поступающему.
     const made = await createAttempt(exam, tenant, { ...student, ...(Object.keys(about).length ? { extra: about } : {}) }, card ? `a:${card.id}` : identityKey(student), req, {
@@ -611,7 +644,7 @@ router.post("/:code/state", async (req: any, res: any) => {
 /** Сигнал раз в 10 секунд (и сразу — при нарушении). Короткий ответ; что-то изменилось — страница сама спросит /state. */
 router.post("/:code/beat", async (req: any, res: any) => {
   try {
-    const r = await resolve(String(req.params.code).toUpperCase());
+    const r = await resolveHot(String(req.params.code).toUpperCase());
     if ("error" in r) return fail(res, r.status, r.error);
     const t = r.exam.tenantId;
     const a0 = await byToken(t, str(req.body?.token, 80));
@@ -623,6 +656,31 @@ router.post("/:code/beat", async (req: any, res: any) => {
       success: true, status: x.a.status, taken: x.taken, sectionId: cur?.id || null, deadline: cur?.deadline || null,
       pause: x.a.pause ? { reason: x.a.pause.reason, hold: !!x.a.pause.hold } : null, serverNow: Date.now(), ...(x.taken ? {} : sessionView(x.live)),
     });
+  } catch (e: any) { return oops(res, e); }
+});
+
+/** Камера для проктора: последний кадр (frame) или снимок нарушения (shot). Кадр один на работу и удаляется после сдачи. */
+router.post("/:code/frame", async (req: any, res: any) => {
+  try {
+    const r = await resolveHot(String(req.params.code).toUpperCase());
+    if ("error" in r) return fail(res, r.status, r.error);
+    const t = r.exam.tenantId;
+    const a = await byToken(t, str(req.body?.token, 80));
+    if (!a || a.examId !== r.exam.id) return lost(res, t, str(req.body?.token, 80));
+    if (a.status !== "in_progress" || !r.exam.settings.proctoring.enabled) return res.json({ success: true });
+    const jpeg = (v: unknown, max: number) => (/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(String(v || "")) && String(v).length < max ? String(v) : "");
+    const frame = jpeg(req.body?.frame, 60_000);
+    if (frame) await col(t, "exam_frames").doc(a.id).set({ examId: a.examId, at: Date.now(), dataUrl: frame });
+    const shot = jpeg(req.body?.shot?.dataUrl, 150_000);
+    if (shot) {
+      const ref = col(t, "exam_evidence").doc(a.id);
+      await db().runTransaction(async tx => {
+        const have = ((await tx.get(ref)).data()?.snapshots || []) as { dataUrl: string }[];
+        if (have.length >= 20 || have.reduce((n, x) => n + x.dataUrl.length, 0) + shot.length > 900_000) return;
+        tx.set(ref, { snapshots: [...have, { type: str(req.body.shot.type, 40), atMs: Math.max(0, Number(req.body.shot.atMs)) || 0, dataUrl: shot }], at: Date.now() });
+      });
+    }
+    return res.json({ success: true });
   } catch (e: any) { return oops(res, e); }
 });
 
@@ -654,7 +712,7 @@ router.post("/transfer", async (req: any, res: any) => {
 /** Ответы текущего раздела: { token, answers: { id: значение } } — пачкой. Каждое изменение попадает в историю ответа. */
 router.post("/:code/answer", async (req: any, res: any) => {
   try {
-    const r = await resolve(String(req.params.code).toUpperCase());
+    const r = await resolveHot(String(req.params.code).toUpperCase());
     if ("error" in r) return fail(res, r.status, r.error);
     const t = r.exam.tenantId;
     const token = str(req.body?.token, 80);
@@ -828,7 +886,10 @@ router.post("/:code/proctoring", async (req: any, res: any) => {
       totalViolations: violations.length, bySeverity, violations: violations.slice(0, 200),
       snapshotCount: snapshots.length, startedAt, endedAt: Number(b.endedAt) || Date.now(),
     };
-    if (snapshots.length) await col(t, "exam_evidence").doc(a.id).set({ snapshots, at: Date.now() });
+    // Снимки приходили и по ходу теста: после перезапуска страницы у неё остаются не все — не затираем более полный набор.
+    const ev = col(t, "exam_evidence").doc(a.id);
+    if (snapshots.length && ((await ev.get()).data()?.snapshots || []).length < snapshots.length) await ev.set({ snapshots, at: Date.now() });
+    await col(t, "exam_frames").doc(a.id).delete().catch(() => {});
     await col(t, "exam_attempts").doc(a.id).update({ proctoring: summary });
     return res.json({ success: true });
   } catch (e: any) { return oops(res, e); }

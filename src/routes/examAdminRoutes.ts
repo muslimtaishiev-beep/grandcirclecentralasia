@@ -358,13 +358,15 @@ router.get("/:tenantId/live", ...view, async (req: any, res: any) => {
     // Работы на паузе и с пропавшей связью остаются: их время стоит.
     const gone = new Set<string>();
     const overdue = snap.docs.filter(d => { const x: any = d.data(); const dl = x.sections?.[x.current]?.deadline; return x.pause ? now - x.pause.at > 5 * 60_000 : dl && dl + 60_000 < now; });
-    for (const d of overdue.slice(0, 50)) {
+    const closeOne = async (d: FirebaseFirestore.QueryDocumentSnapshot) => {
       const ex = await examOf(d.data().examId);
-      if (!ex) continue;
+      if (!ex) return;
       const full = await col(t, "exam_attempts").doc(d.id).get();
       const a = await finalizeIfExpired(t, ex, { ...(full.data() as Attempt), id: d.id }).catch(e => { console.warn("[exam-admin] finalize", e?.message); return null; });
       if (a && a.status !== "in_progress") gone.add(d.id);
-    }
+    };
+    // По десять сразу: после большого зала их десятки, а таблицу ждёт проктор.
+    for (let i = 0; i < Math.min(50, overdue.length); i += 10) await Promise.all(overdue.slice(i, Math.min(50, i + 10)).map(closeOne));
     const live = await Promise.all(snap.docs.filter(d => !gone.has(d.id)).map(async d => {
       const x: any = d.data(); const cur = x.sections?.[x.current]; const l = sessions.get(d.id);
       const link = l?.lastSeen ? (now - l.lastSeen <= LOST_MS ? "on" : "off") : "none";
@@ -855,6 +857,7 @@ router.post("/:tenantId/attempts-trash", ...edit, async (req: any, res: any) => 
         await examHistory(t, req, { examId: a.examId, attemptId: id, action: "Работа возвращена из корзины", detail: a.student?.name || "" });
       } else {
         await col(t, "exam_evidence").doc(id).delete().catch(() => {});
+        await col(t, "exam_frames").doc(id).delete().catch(() => {});
         await col(t, "exam_photos").doc(id).delete().catch(() => {});
         await examHistory(t, req, { examId: a.examId, attemptId: id, action: "Работа удалена насовсем", detail: a.student?.name || "" });
       }

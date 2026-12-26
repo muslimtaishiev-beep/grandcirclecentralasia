@@ -495,9 +495,12 @@ export function useProctoringEngine(
      * этот флаг.
      */
     liveTelemetry?: boolean;
+    /** Загружать ли нейросети (около 30 МБ). false — экзамен без камеры. По умолчанию да. */
+    enabled?: boolean;
   }
 ) {
   const liveTelemetry = options?.liveTelemetry === true;
+  const enabled = options?.enabled !== false;
   // Актуальные значения живут в ref: детекторы читают их между кадрами без
   // участия React. В состояние они попадают, только когда их показывают.
   const liveTelemetryRef = useRef(false);
@@ -817,7 +820,13 @@ export function useProctoringEngine(
 
   // MediaPipe initialization
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
+    // Первый разбор кадра готовит нейросеть и на слабом компьютере занимает
+    // секунды. Делаем его здесь, на пустом кадре, пока таймер ещё не идёт.
+    const warmUp = (model: { detectForVideo: (f: HTMLCanvasElement, t: number) => unknown } | null) => {
+      try { const c = document.createElement('canvas'); c.width = 640; c.height = 480; c.getContext('2d')?.fillRect(0, 0, 640, 480); model?.detectForVideo(c, performance.now()); } catch { /* разберётся на первом настоящем кадре */ }
+    };
 
     async function initModels() {
       try {
@@ -875,6 +884,8 @@ export function useProctoringEngine(
           });
         }
 
+        warmUp(faceLandmarkerRef.current); warmUp(handLandmarkerRef.current);
+
         // Start analysing the moment face and hands exist. Even served from
         // our own origin the four model files are ~30 MB, which measured 53s
         // on a real connection — and the object detector is the last 13s of
@@ -912,6 +923,8 @@ export function useProctoringEngine(
           } catch (e2) {}
         }
 
+        warmUp(objectDetectorRef.current);
+
         if (active) {
           setIsReady(true);
           setIsLoading(false);
@@ -933,12 +946,14 @@ export function useProctoringEngine(
       if (handLandmarkerRef.current) handLandmarkerRef.current.close();
       if (objectDetectorRef.current) objectDetectorRef.current.close();
     };
-  }, []);
+  }, [enabled]);
 
   const calculateDistance = (p1: { x: number, y: number }, p2: { x: number, y: number }) => {
     return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
   };
 
+  /** До этого времени страница отдыхает от разбора кадров. */
+  const restUntil = useRef(0);
   // Processing Loop
   const processFrame = useCallback(() => {
     const video = videoRef.current;
@@ -948,7 +963,14 @@ export function useProctoringEngine(
     }
 
     const now = performance.now();
-    
+    // Нейросети считают в том же потоке, где ученик печатает. На слабом
+    // компьютере разбор кадра занимает сотни миллисекунд и тест подвисал:
+    // после каждого разбора отдыхаем вдвое дольше, чем считали.
+    if (now < restUntil.current) {
+      requestRef.current = requestAnimationFrame(processFrame);
+      return;
+    }
+
     fpsFrameCount.current++;
     let currentFps: number | undefined;
     if (now - lastFpsTime.current >= 1000) {
@@ -1342,6 +1364,8 @@ export function useProctoringEngine(
       setTelemetry(prev => ({ ...prev, ...updates }));
     }
 
+    const end = performance.now();
+    restUntil.current = end + Math.min(3000, (end - now) * 2);
     requestRef.current = requestAnimationFrame(processFrame);
   }, [videoRef]);
 

@@ -9,10 +9,10 @@ import Runner, { NO_MARKS, type Marks } from "./Runner";
 import { lookAttrs, type Look } from "./look";
 
 /** Вводные экраны. Таймер ещё не идёт: его запускает «Начать» на последнем. */
-export default function Welcome({ info, state, look, onLook, stream, camFail, openCamera, needCamera, onPhoto, onBegin, error, busy }: {
+export default function Welcome({ info, state, look, onLook, stream, camFail, openCamera, needCamera, onPhoto, onBegin, onLock, error, busy }: {
   info: Info; state: State; look: Look; onLook: () => void;
   stream: MediaStream | null; camFail: boolean; openCamera: () => void; needCamera: boolean;
-  onPhoto: (photo: string) => Promise<void>; onBegin: () => void; error: string | null; busy: boolean;
+  onPhoto: (photo: string) => Promise<void>; onBegin: () => void; /** Программа: компьютер проверен — дальше только это окно. */ onLock: () => void; error: string | null; busy: boolean;
 }) {
   const { exam } = info; const sec = exam.security;
   const steps = ["Экзамен", "Компьютер", ...(exam.registration.photo ? ["Фото"] : []), "Как пользоваться", "Правила"];
@@ -28,7 +28,10 @@ export default function Welcome({ info, state, look, onLook, stream, camFail, op
     <Page look={look} org={i === 0 ? info.org : null} wide legal={false}>
       <div className="flex items-center justify-between gap-3 mb-8">
         <span className="ex-muted text-sm ex-num">Шаг {i + 1} из {steps.length}</span>
-        <button className="ex-btn small" onClick={onLook}><Type className="w-4 h-4" />Вид</button>
+        <div className="flex gap-2">
+          <button className="ex-btn small" onClick={onLook}><Type className="w-4 h-4" />Вид</button>
+          {bridge() && <button className="ex-btn small" onClick={() => { const a = bridge()!; void a.unlock().then(() => a.quit()); }}>Выйти</button>}
+        </div>
       </div>
       <h1 ref={head} tabIndex={-1} className="!outline-none">{title}</h1>
       <div className="mt-5 min-h-[260px]">
@@ -57,7 +60,7 @@ export default function Welcome({ info, state, look, onLook, stream, camFail, op
               : sec.fullscreen && canFullscreen() ? <li>Тест идёт на весь экран. При выходе вопросы скрываются, выход записывается.</li>
               : exam.proctoring.tabSwitch && cam ? <li>Не уходите со страницы теста: уход записывается.</li> : null}
             {sec.clipboard && <li>Копирование, вставка, печать и поиск по странице отключены.</li>}
-            {cam && <li>{mic ? "Камера и микрофон работают" : "Камера работает"} до конца теста. Нарушения записываются со снимком. Телефон, книги и записи уберите со стола.</li>}
+            {cam && <li>{mic ? "Камера и микрофон работают" : "Камера работает"} до конца теста, проктор видит изображение. Нарушения записываются со снимком. Телефон, книги и записи уберите со стола.</li>}
             <li>Проктор видит время на каждом вопросе и изменения ответов.</li>
             {sec.link.pause && <li>Если пропадёт связь или выключится компьютер, таймер остановится, ответы сохранятся. Откройте тест снова, и он продолжится.</li>}
             <li>Если нужна помощь, нажмите «Позвать проктора».</li>
@@ -68,7 +71,7 @@ export default function Welcome({ info, state, look, onLook, stream, camFail, op
       {error && <p className="ex-warn mt-4" role="alert">{error}</p>}
       <div className="flex justify-between mt-8 border-t pt-5" style={{ borderColor: "var(--ex-line)" }}>
         <button className="ex-btn" disabled={i === 0 || busy} onClick={() => setI(i - 1)}>Назад</button>
-        {i < steps.length - 1 ? <button className="ex-btn primary" disabled={!ready} onClick={() => setI(i + 1)}>Далее</button>
+        {i < steps.length - 1 ? <button className="ex-btn primary" disabled={!ready} onClick={() => { if (step === "Компьютер") onLock(); setI(i + 1); }}>Далее</button>
           : <button className="ex-btn primary" disabled={busy} onClick={onBegin}>{busy ? "Начинаем…" : "Начать"}</button>}
       </div>
     </Page>
@@ -116,7 +119,6 @@ function Machine({ info, stream, camFail, openCamera, needCamera, onReady }: { i
         {app && sec.closeApps && row("Другие программы", pc ? !apps.length : null, !pc ? "Проверяем…" : apps.length ? `Открыто: ${apps.length}` : "Закрыты")}
         {app && pc?.vm && row("Виртуальная машина", false, pc.vm)}
       </tbody></table>
-      {needCamera && stream && <Preview stream={stream} className="w-56 aspect-[4/3] rounded" />}
       {apps.length > 0 && (
         <div className="border rounded p-4" style={{ borderColor: "var(--ex-line)" }}>
           <p>Сохраните файлы. Эти программы будут закрыты:</p>
