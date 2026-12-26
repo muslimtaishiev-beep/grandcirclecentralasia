@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Award, Ban, CheckCircle2, ClipboardList, Clock, Lock, Mail, RefreshCw, Eye, EyeOff, FileText, Loader2, RotateCcw, ShieldAlert, Square, Trash2, Undo2 } from "lucide-react";
+import { Activity, Award, Ban, CheckCircle2, ClipboardList, Clock, Lock, Mail, RefreshCw, Eye, EyeOff, FileText, Loader2, RotateCcw, ShieldAlert, Square, Trash2, Undo2 } from "lucide-react";
 import { Button, confirmDialog, toast, type ConfirmOptions } from "../../../components/ui";
 import DOMPurify from "dompurify";
 import ProctoringDossier from "../../../components/ProctoringDossier";
@@ -15,6 +15,7 @@ import { isAdmissionExam } from "../../../shared/admissions";
 import CandidateSheetModal from "../admissions/CandidateSheetModal";
 import { PublishWhenModal, SplitPublishButton, whenShort } from "../admissions/PublishControls";
 import type { CandidateDecisionOption } from "../../../shared/candidateForm";
+import ProctorPanel from "./ProctorPanel";
 import EmailResend from "../../../components/workspace/EmailResend";
 
 type Full = Attempt & { questions: Record<string, FrozenQuestion>; card?: AttemptCard | null };
@@ -51,6 +52,7 @@ export function AttemptPanel({ attemptId, exam, api, tenant, canEdit, onChanged,
   const [comment, setComment] = useState("");
   /** Проверяющий (tests:review) проверяет, публикует и досдаёт; остальное — только управляющий. */
   const [canReview, setCanReview] = useState(false);
+  const [trace, setTrace] = useState(false);
   const [annulling, setAnnulling] = useState<string | null>(null);
   const rev = canEdit || canReview;
   const admApi = useAdmissionApi(exam.tenantId);
@@ -202,12 +204,13 @@ export function AttemptPanel({ attemptId, exam, api, tenant, canEdit, onChanged,
             {r && !admission && s.results.certificate && printData && <button className={btn} onClick={() => openPrint(certificateHTML(printData)) || toast.error("Разрешите всплывающие окна")}><Award className="w-4 h-4" /> Сертификат</button>}
             {r && !admission && printData && <button className={btn} onClick={() => openPrint(reportHTML(printData)) || toast.error("Разрешите всплывающие окна")}><FileText className="w-4 h-4" /> Отчёт по темам</button>}
             {pr.enabled && <button className={btn} onClick={() => setDossier(true)}><ShieldAlert className="w-4 h-4" /> Досье прокторинга</button>}
+            {!(a as any).paper && <button className={btn} onClick={() => setTrace(true)}><Activity className="w-4 h-4" /> Ход работы</button>}
             {a.status === "finished" && s.results.emailTemplate && <EmailResend tenantId={exam.tenantId} event="tested" ctx={{ attemptId: a.id }} state={(a as any).resultEmail} />}
             {a.status === "in_progress" && <button className={btn} disabled={!!busy} onClick={() => act("finish", {}, { title: "Завершить работу сейчас?", message: "Результат посчитается по текущим ответам", confirmLabel: "Завершить" })}><Square className="w-4 h-4" /> Завершить сейчас</button>}
             {a.status === "in_progress" && !!a.sections[a.current]?.deadline && [5, 10].map(m => <button key={m} className={btn} disabled={!!busy} onClick={() => act("extend", { minutes: m })}><Clock className="w-4 h-4" /> +{m} мин</button>)}
             {a.status === "finished" && !(a as any).paper && <button className={btn} disabled={!!busy || locked} title={locked ? LOCK_HINT : undefined} onClick={() => act("recheck")}>{busy === "recheck" ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Перепроверить</button>}
             {canEdit && !a.retakeAllowed && a.status === "finished" && !a.superseded && <button className={btn} disabled={!!busy} onClick={() => act("allow_retake", {}, { title: "Разрешить пересдачу?", message: "Новая сданная работа заменит эту", confirmLabel: "Разрешить" })}><RotateCcw className="w-4 h-4" /> Разрешить пересдачу</button>}
-            {canEdit && (a.status !== "annulled"
+            {(a.status !== "annulled"
               ? <button className={`${btn} text-rose-600`} disabled={!!busy || locked} title={locked ? LOCK_HINT : undefined} onClick={() => setAnnulling("")}><Ban className="w-4 h-4" /> Аннулировать</button>
               : <button className={btn} disabled={!!busy} onClick={() => act("restore")}><Undo2 className="w-4 h-4" /> Восстановить</button>)}
             {canEdit && <button className={`${btn} text-rose-600 ml-auto`} title={locked ? LOCK_HINT : "В корзину"} disabled={!!busy || locked} onClick={() => act("delete", {}, { title: "Убрать работу в корзину?", message: "Её можно вернуть из корзины", confirmLabel: "В корзину", danger: true })}><Trash2 className="w-4 h-4" /></button>}
@@ -302,6 +305,8 @@ export function AttemptPanel({ attemptId, exam, api, tenant, canEdit, onChanged,
         )}
       </div>
       {pickAt && <PublishWhenModal onClose={() => setPickAt(false)} onPick={async at => { setPickAt(false); await act("publish", { at }); }} />}
+      {trace && <ProctorPanel api={api} canReview={rev} onClose={() => setTrace(false)} onChanged={() => { onChanged(); void load(); }}
+        work={{ id: a.id, name: a.student.name, shortId: a.shortId, examTitle: a.examTitle, status: a.status, paused: !!a.pause, started: !!a.sections[a.current]?.deadline }} />}
       {annulling !== null && (
         <Modal title="Аннулировать работу" onClose={() => setAnnulling(null)}>
           <div className="space-y-3">

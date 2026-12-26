@@ -144,6 +144,10 @@ service cloud.firestore {
       match /exam_attempts/{d}     { allow read, write: if false; }
       match /exam_evidence/{d}     { allow read, write: if false; }
       match /exam_photos/{d}       { allow read, write: if false; }
+      match /exam_live/{d}         { allow read, write: if false; }
+      match /exam_telemetry/{d}    { allow read, write: if false; }
+      match /exam_backups/{d}      { allow read, write: if false; }
+      match /exam_versions/{d}     { allow read, write: if false; }
       match /members/{d}           { allow read: if member(); allow write: if isTenantAdmin(tenantId); }
 
       // Новая запись — только в свою организацию (поле tenantId, если есть).
@@ -421,6 +425,11 @@ service cloud.firestore {
     match /intake_streams/{docId}     { allow read: if hasTenantAccess(); allow write: if false; }
     match /journal_sign_tokens/{docId} { allow read, write: if false; }
     match /exam_links/{docId} { allow read, write: if false; }
+    match /exam_codes/{docId} { allow read, write: if false; }
+    match /exam_app_links/{docId} { allow read, write: if false; }
+    match /server_secrets/{docId} { allow read, write: if false; }
+    // «Проверь состояние» для ученика: адрес неугадываемый, внутри только время.
+    match /exam_signals/{docId} { allow get: if true; allow list, write: if false; }
     match /presentation_links/{docId} { allow read, write: if false; }
     match /applicant_links/{docId} { allow read, write: if false; }
     // Ключи API организаций: не в документе организации (его читает любой сотрудник).

@@ -73,6 +73,10 @@ const ExamsPage = lazy(() => import("./pages/workspace/exams/ExamsPage"));
 const ExamDetailPage = lazy(() => import("./pages/workspace/exams/ExamDetailPage"));
 const LegacyMoved = lazy(() => import("./pages/public/LegacyMoved"));
 const ExamTake = lazy(() => import("./pages/public/ExamTake"));
+const ExamEntry = lazy(() => import("./pages/public/exam/ExamEntry"));
+const AppHome = lazy(() => import("./pages/public/exam/AppHome"));
+const AppStaff = lazy(() => import("./pages/public/exam/AppHome").then(m => ({ default: m.AppStaff })));
+const AppLink = lazy(() => import("./pages/public/exam/AppHome").then(m => ({ default: m.AppLink })));
 const JournalsListPage = lazy(() => import("./pages/workspace/journals/JournalsListPage"));
 const JournalPage = lazy(() => import("./pages/workspace/journals/JournalPage"));
 const JournalSign = lazy(() => import("./pages/public/JournalSign"));
@@ -193,6 +197,8 @@ export default function App() {
   } as unknown as PublicData;
 
   const isAdminPath = currentPath === "/admin";
+  /** Экзамен и программа для него: без шапки форума и плашек поверх вопросов. */
+  const isExamPath = /^\/(exam|app)(\/|$)/.test(currentPath);
   const isSuperAdminPath = currentPath.startsWith("/super-admin");
   const isTicketsPath = currentPath === "/tickets";
 
@@ -220,11 +226,11 @@ export default function App() {
     <TenantProvider>
     <div className="min-h-dvh bg-[#EDE9FE] text-slate-800 antialiased font-sans flex flex-col justify-between" id="main_app_wrapper">
       <SkipToContent targetId="main-content" />
-      <CookieBanner />
+      {!isExamPath && <CookieBanner />}
       <GlobalTooltip />
       
       {/* Header is global */}
-      {!isAdminPath && !currentPath.startsWith("/super-admin") && !currentPath.startsWith("/workspace") && !currentPath.match(/^\/[^\/]+\/(admission|test|placement|results)/) && !currentPath.startsWith("/login") && !currentPath.startsWith("/register") && !currentPath.startsWith("/dashboard") && !currentPath.startsWith("/decision") && !currentPath.startsWith("/sandbox") && !currentPath.startsWith("/form/") && !currentPath.startsWith("/track/") && !currentPath.startsWith("/j/") && !currentPath.startsWith("/exam/") && !currentPath.startsWith("/show/") && !currentPath.startsWith("/a/") && (
+      {!isAdminPath && !currentPath.startsWith("/super-admin") && !currentPath.startsWith("/workspace") && !currentPath.match(/^\/[^\/]+\/(admission|test|placement|results)/) && !currentPath.startsWith("/login") && !currentPath.startsWith("/register") && !currentPath.startsWith("/dashboard") && !currentPath.startsWith("/decision") && !currentPath.startsWith("/sandbox") && !currentPath.startsWith("/form/") && !currentPath.startsWith("/track/") && !currentPath.startsWith("/j/") && !isExamPath && !currentPath.startsWith("/show/") && !currentPath.startsWith("/a/") && (
         <Header 
           lang={lang} 
           setLang={setLang} 
@@ -303,6 +309,10 @@ export default function App() {
           <Route path="/site/:subdomain/:slug" element={<GracefulErrorBoundary fallbackTitle="Ошибка Сайта"><PublicPageEngine /></GracefulErrorBoundary>} />
           <Route path="/p/:slug" element={<GracefulErrorBoundary fallbackTitle="Ошибка Сайта"><PublicPageEngine /></GracefulErrorBoundary>} />
           <Route path="/track/:qrToken" element={<GracefulErrorBoundary fallbackTitle="Ошибка QR-Трекера"><QrTracker /></GracefulErrorBoundary>} />
+          <Route path="/exam" element={<GracefulErrorBoundary fallbackTitle="Ошибка экзамена"><Suspense fallback={null}><ExamEntry /></Suspense></GracefulErrorBoundary>} />
+          <Route path="/app" element={<GracefulErrorBoundary fallbackTitle="Ошибка приложения"><Suspense fallback={null}><AppHome /></Suspense></GracefulErrorBoundary>} />
+          <Route path="/app/staff" element={<GracefulErrorBoundary fallbackTitle="Ошибка входа"><Suspense fallback={null}><AppStaff /></Suspense></GracefulErrorBoundary>} />
+          <Route path="/app/link" element={<GracefulErrorBoundary fallbackTitle="Ошибка входа"><Suspense fallback={null}><AppLink /></Suspense></GracefulErrorBoundary>} />
           <Route path="/exam/:code" element={<GracefulErrorBoundary fallbackTitle="Ошибка экзамена"><Suspense fallback={null}><ExamTake /></Suspense></GracefulErrorBoundary>} />
           <Route path="/exam/:code/result" element={<GracefulErrorBoundary fallbackTitle="Ошибка результата"><Suspense fallback={null}><ExamTake resultMode /></Suspense></GracefulErrorBoundary>} />
           <Route path="/a/:token" element={<GracefulErrorBoundary fallbackTitle="Ошибка ссылки"><Suspense fallback={null}><AdmissionLink /></Suspense></GracefulErrorBoundary>} />

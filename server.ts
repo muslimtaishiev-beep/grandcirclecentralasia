@@ -44,7 +44,7 @@ app.use(helmet({
 // целиком — после чего сканер волонтёра получал отказ на каждый скан до
 // конца минуты. В имитации входа заблокированными оказались все пять
 // сканов подряд.
-const SEPARATE_BUCKET = ["/api/forms/checkin", "/api/forms/track/", "/api/exam-public/"];
+const SEPARATE_BUCKET = ["/api/forms/checkin", "/api/forms/track/", "/api/exam-public/", "/api/exam-app/"];
 
 const apiLimiter = rateLimit({
   windowMs: 1 * 60 * 1000,
@@ -137,7 +137,13 @@ const examPublicLimiter = rateLimit({
   legacyHeaders: false,
   validate: false,
 });
-app.use("/api/exam-public", examPublicLimiter);
+app.use(["/api/exam-public", "/api/exam-app"], examPublicLimiter);
+// Вход в приложение через браузер: запросов немного, перебирать их незачем.
+app.use("/api/exam-app/login/start", rateLimit({
+  windowMs: 10 * 60 * 1000, max: 60,
+  message: { success: false, error: "Слишком много попыток входа — подождите несколько минут." },
+  standardHeaders: true, legacyHeaders: false, validate: false,
+}));
 // Старт отдельно и строже: без PIN («по одной ссылке») иначе можно засыпать
 // экзамен мусорными работами. 300 за 10 минут хватает на большой зал.
 app.use(/^\/api\/exam-public\/[^/]+\/start(-referral)?$/, rateLimit({
@@ -282,6 +288,7 @@ import formNotifyRoutes from "./src/routes/formNotifyRoutes.js";
 import notifyRoutes from "./src/routes/notifyRoutes.js";
 import { verifySession } from "./src/server/session.js";
 import examAdminRoutes from "./src/routes/examAdminRoutes.js";
+import examProctorRoutes, { examAppRoutes, examEmergencyRoutes } from "./src/routes/examProctorRoutes.js";
 import examPublicRoutes from "./src/routes/examPublicRoutes.js";
 import dashboardRoutes from "./src/routes/dashboardRoutes.js";
 import { sendTestResultEmail } from "./emailService.js";
@@ -311,7 +318,10 @@ app.use("/api/result-pages", resultPageRoutes);
 app.use("/api/cron", schedulerRouter);
 app.use("/api/form-notify", formNotifyRoutes);
 app.use("/api/notify", notifyRoutes);
+app.use("/api/exam-admin", examProctorRoutes);
 app.use("/api/exam-admin", examAdminRoutes);
+app.use("/api/exam-app", examAppRoutes);
+app.use("/api/exam-public", examEmergencyRoutes);
 app.use("/api/exam-public", examPublicRoutes);
 
 let memoryDbStore: any = null;

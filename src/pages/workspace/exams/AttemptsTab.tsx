@@ -87,7 +87,7 @@ export default function AttemptsTab({ exam, api, tenant, canEdit, canReview }: {
   };
   const excel = async () => {
     setBusy(true);
-    try { const j = await api(`/exams/${exam.id}/attempts?full=1`); await exportExamXlsx(exam, j.attempts); }
+    try { const j = await api(`/exams/${exam.id}/attempts?full=1`); const x = canReview ? await api(`/exams/${exam.id}/insights`).catch(() => null) : null; await exportExamXlsx(exam, j.attempts, x?.insights); }
     catch (e: any) { toast.error(e.message); }
     finally { setBusy(false); }
   };

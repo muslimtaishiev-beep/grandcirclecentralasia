@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useLive } from "../../../lib/useLive";
 import { Link, useNavigate } from "react-router-dom";
-import { Copy, Loader2, Plus, Radio, Search, UserPlus } from "lucide-react";
-import { Button, EmptyState } from "../../../components/ui";
+import { Copy, FileUp, Loader2, Plus, Radio, Search, UserPlus } from "lucide-react";
+import { Button, EmptyState, toast } from "../../../components/ui";
 import { Modal, btn, btnPrimary, card, input, label } from "../journals/components/ui";
 import type { Api, ExamListItem } from "./examApi";
 
@@ -32,6 +32,17 @@ export default function ExamsListTab({ api, tenantId, onNewApplicant }: { api: A
   useEffect(() => { void load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
   useLive(tenantId, ["exams"], () => { void load(); });
 
+  const [importing, setImporting] = useState(false);
+  const importExam = async (file?: File) => {
+    if (!file) return;
+    setImporting(true);
+    try {
+      const j = await api("/exams-import", { method: "POST", body: JSON.stringify({ file: JSON.parse(await file.text()) }) });
+      toast.success(`Экзамен восстановлен. Вопросов добавлено: ${j.added}${j.skipped ? `, с ошибками: ${j.skipped}` : ""}`);
+      navigate(`/workspace/${tenantId}/exams/${j.id}`);
+    } catch (e: any) { toast.error(e instanceof SyntaxError ? "Это не файл экзамена" : e.message); } finally { setImporting(false); }
+  };
+
   const groups = useMemo(() => {
     const m = new Map<string, ExamListItem[]>();
     const t = q.trim().toLowerCase();
@@ -56,6 +67,7 @@ export default function ExamsListTab({ api, tenantId, onNewApplicant }: { api: A
         </div>
         <div className="flex flex-wrap gap-2 shrink-0 ml-auto">
           {onNewApplicant && <Button variant="primary" icon={<UserPlus className="w-4 h-4" />} onClick={() => onNewApplicant()}>Поступающий</Button>}
+          {canEdit && <label className={`${btn} cursor-pointer`} title="Восстановить экзамен из файла">{importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileUp className="w-4 h-4" />} Из файла<input type="file" accept=".json" className="sr-only" disabled={importing} onChange={e => { const f = e.target.files?.[0]; e.target.value = ""; void importExam(f); }} /></label>}
           {canEdit && <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setCreating({})}>Экзамен</Button>}
         </div>
       </div>

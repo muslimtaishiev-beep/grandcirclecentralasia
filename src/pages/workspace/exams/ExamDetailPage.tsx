@@ -8,6 +8,7 @@ import { tenantLogos } from "../../../shared/legal";
 import type { Exam } from "../../../shared/examRun";
 import { Modal, btn, btnPrimary, card } from "../journals/components/ui";
 import { examLink, useExamApi } from "./examApi";
+import { formatCode } from "../../../shared/examSecurity";
 import AttemptsTab from "./AttemptsTab";
 import ExamAnalyticsTab from "./ExamAnalyticsTab";
 import ExamSettingsTab from "./ExamSettingsTab";
@@ -37,7 +38,9 @@ export default function ExamDetailPage() {
   const dirtyRef = React.useRef<{ dirty: boolean; save: () => Promise<boolean> }>({ dirty: false, save: async () => true });
   const onDirty = useCallback((dirty: boolean, save: () => Promise<boolean>) => { dirtyRef.current = { dirty, save }; }, []);
   const [qr, setQr] = useState(false);
-    const [busy, setBusy] = useState(false);
+  /** Вернули версию — конструктор открывается заново с её настройками. */
+  const [rev, setRev] = useState(0);
+  const [busy, setBusy] = useState(false);
   const [openAttempt, setOpenAttempt] = useState<string | null>(null);
   const [newApplicant, setNewApplicant] = useState(false);
   const admApi = useAdmissionApi(tenantId);
@@ -134,7 +137,12 @@ export default function ExamDetailPage() {
       {error && <div className="text-sm text-rose-600">{error}</div>}
 
       {!exam.settings.paper && (
-      <div className={`${card} p-4 flex flex-wrap items-center gap-4`}>
+      <div className={`${card} p-4 flex flex-wrap items-center gap-x-8 gap-y-4`}>
+        <div>
+          <div className="text-[11px] uppercase font-mono font-bold text-[var(--text-muted)]">Код теста</div>
+          <button className="text-4xl font-black tracking-[0.12em] tabular-nums text-[var(--text-main)]" title="Скопировать" onClick={() => { navigator.clipboard?.writeText(formatCode(exam.code)); toast.success("Код скопирован"); }}>{formatCode(exam.code)}</button>
+          <div className="text-xs text-[var(--text-muted)]">{window.location.host}/exam</div>
+        </div>
         <div className="flex-1 min-w-[240px]">
           <div className="text-[11px] uppercase font-mono font-bold text-[var(--text-muted)]">Ссылка для учеников</div>
           <div className="font-mono text-sm text-[var(--text-main)] break-all">{link}</div>
@@ -156,10 +164,10 @@ export default function ExamDetailPage() {
 
       {tab === "students" && students && <AdmissionsPage embedded mode="admin" classGrades={classGrades} />}
       {tab === "attempts" && <AttemptsTab exam={exam} api={api} tenant={activeTenant} canEdit={canManage} canReview={canReview} />}
-      {tab === "analytics" && <ExamAnalyticsTab exam={exam} api={api} onOpen={setOpenAttempt} />}
-      {tab === "history" && <HistoryTab api={api} examId={exam.id} />}
+      {tab === "analytics" && <ExamAnalyticsTab exam={exam} api={api} onOpen={setOpenAttempt} canReview={canReview} />}
+      {tab === "history" && <HistoryTab api={api} exam={exam} canEdit={canEdit} onRestored={() => { try { localStorage.removeItem(`exam_draft_${exam.id}`); } catch { /* недоступно */ } void load().then(() => setRev(n => n + 1)); }} />}
       <div className={tab === "settings" ? "" : "hidden"}>
-        <ExamSettingsTab exam={exam} api={api} bankApi={bankApi} canEdit={canEdit} onSaved={e => { setExam(e); void load(); }} onDirty={onDirty} />
+        <ExamSettingsTab key={rev} exam={exam} api={api} bankApi={bankApi} canEdit={canEdit} onSaved={e => { setExam(e); void load(); }} onDirty={onDirty} />
       </div>
 
       {newApplicant && (

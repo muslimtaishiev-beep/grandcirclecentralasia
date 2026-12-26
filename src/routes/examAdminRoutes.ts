@@ -18,6 +18,8 @@ import {
   type Attempt, type AttemptRow, type Decision, type Exam,
 } from "../shared/examRun.js";
 import { finalizeIfExpired, supersedeOthers } from "./examPublicRoutes.js";
+import { attentionByCounts, LOST_MS, securityOf, zeroCounts } from "../shared/examSecurity.js";
+import { backupAttempt, bumpSignal, liveRef, pauseAttempt, resumeAttempt, sendCommand, tcol, type BackupDoc, type LiveDoc } from "../server/examSession.js";
 
 /**
  * «Экзамены»: кабинет менеджера — конструктор, работы, проверка, решения.
@@ -37,6 +39,7 @@ const ATTEMPT_ACTION: Record<string, string> = {
   publish: "Результаты опубликованы", unpublish: "Публикация снята", annul: "Работа аннулирована", restore: "Работа восстановлена",
   allow_retake: "Разрешена пересдача", finish: "Работа досдана менеджером", delete: "Работа удалена в корзину", decision: "Решение по работе", group: "Группа",
   extend: "Продлено время", recheck: "Перепроверка", send_ready: "Письмо «Результаты готовы»",
+  pause: "Пауза", resume: "Тест продолжен", message: "Сообщение ученику", restart: "Перезапуск программы ученика", restore_copy: "Возвращена копия ответов",
 };
 router.use("/:tenantId/attempts/:aid", async (req: any, res: any, next: any) => {
   if (req.method !== "POST" || !/^[A-Za-z0-9_-]{2,80}$/.test(req.params.tenantId) || !/^[A-Za-z0-9_-]{4,64}$/.test(req.params.aid)) return next();
@@ -62,7 +65,7 @@ const who = (req: any) => str(req.user?.email || req.user?.uid, 120);
 
 /** Идентификаторы в адресе — только по образцу (иначе «%2F» строит вложенный путь Firestore). */
 const SAFE_ID = /^[\w-]{1,64}$/;
-const checkIds = (req: any, res: any, next: any) => {
+export const checkIds = (req: any, res: any, next: any) => {
   for (const k of ["id", "aid"]) if (req.params[k] !== undefined && !SAFE_ID.test(String(req.params[k]))) return fail(res, 400, "Неверный идентификатор");
   next();
 };
@@ -104,7 +107,7 @@ const viewOrApplicant = (kind: "exam" | "attempt") => [requireFirebaseAuth, requ
 
 export const examPinKey = (tenantId: string, examId: string) => `${tenantId}:${examId}`;
 
-async function newLinkCode(): Promise<string> {
+export async function newLinkCode(): Promise<string> {
   const ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   for (let i = 0; i < 10; i++) {
     const code = Array.from(randomBytes(7)).map(x => ABC[x % ABC.length]).join("");
@@ -113,12 +116,12 @@ async function newLinkCode(): Promise<string> {
   throw new Error("Не удалось выдать ссылку экзамену — попробуйте ещё раз");
 }
 
-async function loadExam(t: string, id: string): Promise<Exam | null> {
+export async function loadExam(t: string, id: string): Promise<Exam | null> {
   const s = await col(t, "exams").doc(id).get();
   return s.exists ? ({ ...(s.data() as Exam), id: s.id }) : null;
 }
 
-async function bankFor(t: string, disciplines: string[]): Promise<BankQuestion[]> {
+export async function bankFor(t: string, disciplines: string[]): Promise<BankQuestion[]> {
   const ids = [...new Set(disciplines)].filter(Boolean);
   const out: BankQuestion[] = [];
   for (let i = 0; i < ids.length; i += 10) {
@@ -128,13 +131,22 @@ async function bankFor(t: string, disciplines: string[]): Promise<BankQuestion[]
   return out;
 }
 
+const MAX_VERSIONS = 50;
+/** Копия экзамена до правки: название, разделы, настройки. */
+export async function saveVersion(t: string, e: Exam, by: string) {
+  const { title, description, group, sections, settings } = e;
+  await tcol(t, "exam_versions").add(JSON.parse(JSON.stringify({ examId: e.id, at: Date.now(), by, title, description, group, sections, settings })));
+  const all = await tcol(t, "exam_versions").where("examId", "==", e.id).select("at").get();
+  for (const d of all.docs.sort((x, y) => x.data().at - y.data().at).slice(0, Math.max(0, all.size - MAX_VERSIONS))) await d.ref.delete();
+}
+
 const pinNow = (e: Exam) =>
   e.settings.access.pinMode === "hourly" ? hourlyPin(examPinKey(e.tenantId, e.id))
     : e.settings.access.pinMode === "fixed" ? e.settings.access.fixedPin : "";
 
 /** Работа без тяжёлых полей и секретов — для таблиц. */
 export function toRow(a: Attempt & { token?: string; questions?: unknown }): AttemptRow {
-  const { answers, result, token: _t, questions: _q, ...rest } = a as any;
+  const { answers, result, token: _t, movedTokens: _m, questions: _q, ...rest } = a as any;
   const { items: _i, ...res } = result || {};
   return {
     ...rest, result: result ? res : null,
@@ -241,6 +253,8 @@ router.put("/:tenantId/exams/:id", ...edit, checkIds, async (req: any, res: any)
       }
       patch.status = b.status;
     }
+    // Прежняя версия — в копии: настройки и разделы можно вернуть.
+    if (["title", "description", "group", "sections", "settings"].some(k => (patch as any)[k] !== undefined && JSON.stringify((patch as any)[k]) !== JSON.stringify((exam as any)[k]))) await saveVersion(t, exam, str(req.user?.name || req.user?.email || "Сотрудник", 120));
     await col(t, "exams").doc(exam.id).update(JSON.parse(JSON.stringify(patch)));
     const next = { ...exam, ...patch };
     const STATUS_WORD: Record<string, string> = { draft: "Черновик", open: "Открыт", closed: "Закрыт" };
@@ -252,7 +266,7 @@ router.put("/:tenantId/exams/:id", ...edit, checkIds, async (req: any, res: any)
     if (patch.settings) {
       const a = exam.settings as any, z = patch.settings as any;
       const keys = [...new Set([...Object.keys(a || {}), ...Object.keys(z || {})])].filter(k => JSON.stringify(a?.[k]) !== JSON.stringify(z?.[k]));
-      const SETTING_WORD: Record<string, string> = { access: "допуск и PIN", results: "результаты", scoring: "оценивание", proctoring: "прокторинг", admission: "приём", paper: "бумажный тест" };
+      const SETTING_WORD: Record<string, string> = { access: "допуск и PIN", results: "результаты", scoring: "оценивание", proctoring: "прокторинг", admission: "приём", paper: "бумажный тест", security: "ограничения", registration: "регистрация", display: "вид вопросов" };
       if (keys.length) changed.push(`настройки: ${keys.map(k => SETTING_WORD[k] || k).join(", ")}`);
     }
     if (patch.status && patch.status !== exam.status) changed.unshift(`статус: ${STATUS_WORD[exam.status] || exam.status} → ${STATUS_WORD[patch.status] || patch.status}`);
@@ -333,37 +347,47 @@ router.get("/:tenantId/live", ...view, async (req: any, res: any) => {
   try {
     const t = req.params.tenantId;
     const snap = await col(t, "exam_attempts").where("status", "==", "in_progress")
-      .select("examId", "examTitle", "shortId", "student.name", "student.level", "startedAt", "current", "sections", "applicantId", "refNo", "proctoring.totalViolations", "proctoring.bySeverity", "proctoring.recent").get();
+      .select("examId", "examTitle", "shortId", "student.name", "student.level", "startedAt", "current", "sections", "applicantId", "refNo", "proctoring.totalViolations", "proctoring.bySeverity", "proctoring.recent", "pause").get();
     const now = Date.now();
+    const sessions = new Map<string, LiveDoc>();
+    for (let i = 0; i < snap.docs.length; i += 200) for (const d of await db().getAll(...snap.docs.slice(i, i + 200).map(x => liveRef(t, x.id)))) if (d.exists) sessions.set(d.id, d.data() as LiveDoc);
+    const exams = new Map<string, Exam | null>();
+    const examOf = async (id: string) => { if (!exams.has(id)) exams.set(id, await loadExam(t, id)); return exams.get(id) || null; };
     // Брошенные работы с вышедшим временем досдаются сразу: у них появляется
     // результат, приёмная получает уведомление, а в «Сейчас» они не висят.
-    const expired = snap.docs.filter(d => { const x: any = d.data(); const dl = x.sections?.[x.current]?.deadline; return dl && dl + 60_000 < now; });
-    if (expired.length) {
-      const exams = new Map<string, Exam | null>();
-      for (const d of expired.slice(0, 50)) {
-        const x: any = d.data();
-        if (!exams.has(x.examId)) exams.set(x.examId, await loadExam(t, x.examId));
-        const ex = exams.get(x.examId);
-        if (!ex) continue;
-        const full = await col(t, "exam_attempts").doc(d.id).get();
-        await finalizeIfExpired(t, ex, { ...(full.data() as Attempt), id: d.id }).catch(e => console.warn("[exam-admin] finalize", e?.message));
-      }
+    // Работы на паузе и с пропавшей связью остаются: их время стоит.
+    const gone = new Set<string>();
+    const overdue = snap.docs.filter(d => { const x: any = d.data(); const dl = x.sections?.[x.current]?.deadline; return x.pause ? now - x.pause.at > 5 * 60_000 : dl && dl + 60_000 < now; });
+    for (const d of overdue.slice(0, 50)) {
+      const ex = await examOf(d.data().examId);
+      if (!ex) continue;
+      const full = await col(t, "exam_attempts").doc(d.id).get();
+      const a = await finalizeIfExpired(t, ex, { ...(full.data() as Attempt), id: d.id }).catch(e => { console.warn("[exam-admin] finalize", e?.message); return null; });
+      if (a && a.status !== "in_progress") gone.add(d.id);
     }
-    const done = new Set(expired.slice(0, 50).map(d => d.id));
-    const live = snap.docs.filter(d => !done.has(d.id)).map(d => {
-      const x: any = d.data(); const cur = x.sections?.[x.current];
+    const live = await Promise.all(snap.docs.filter(d => !gone.has(d.id)).map(async d => {
+      const x: any = d.data(); const cur = x.sections?.[x.current]; const l = sessions.get(d.id);
+      const link = l?.lastSeen ? (now - l.lastSeen <= LOST_MS ? "on" : "off") : "none";
+      // Без связи (и с остановкой таймера в настройках) время стоит с последнего сигнала.
+      const stops = link === "off" && !x.pause && cur?.deadline && l!.lastSeen < cur.deadline && securityOf((await examOf(x.examId))?.settings).link.pause;
+      const frozenAt = x.pause?.at || (stops ? l!.lastSeen : null);
+      const counts = l?.counts || zeroCounts();
       return {
         id: d.id, examId: x.examId, examTitle: x.examTitle, shortId: x.shortId, name: x.student?.name || "", level: x.student?.level || "",
         startedAt: x.startedAt, section: cur?.title || "", sectionNo: (x.current || 0) + 1, sectionCount: (x.sections || []).length,
         deadline: cur?.deadline || null, waitingStart: !!cur && !cur.deadline,
-        applicantId: x.applicantId || null, refNo: x.refNo || null, violations: x.proctoring?.totalViolations || 0, highViolations: x.proctoring?.bySeverity?.HIGH || 0,
+        applicantId: x.applicantId || null, refNo: x.refNo || null, violations: Math.max(x.proctoring?.totalViolations || 0, counts.HIGH + counts.MEDIUM + counts.LOW), highViolations: Math.max(x.proctoring?.bySeverity?.HIGH || 0, counts.HIGH),
         lastViolation: (x.proctoring?.recent || []).slice(-1)[0]?.description || "",
+        link, lastSeen: l?.lastSeen || null, pause: x.pause || null, frozenLeft: frozenAt && cur?.deadline ? Math.max(0, cur.deadline - frozenAt) : null,
+        questionCount: cur?.questionIds?.length || 0, qNo: l?.qNo || 0, answered: l?.answered ?? null, marked: l?.marked || 0,
+        app: l?.app || "", platform: l?.platform || "", battery: l?.battery ?? null, charging: l?.charging ?? null, camera: l?.camera || "none",
+        counts, attention: attentionByCounts(counts), lastEvent: l?.lastEvent || null, callAt: l?.callAt || null,
       };
-    })
-      // Брошенные давно (время вышло больше часа назад) — не «сейчас»: их досдаст открытие списка работ.
-      .filter(r => !r.deadline || r.deadline > now - 60 * 60_000)
-      .sort((a, b) => (a.deadline || Infinity) - (b.deadline || Infinity));
-    return res.json({ success: true, live, now, canReview: !!req.canReview });
+    }));
+    // Брошенные давно (время вышло больше часа назад, сигнала нет) — не «сейчас».
+    const shown = live.filter(r => !r.deadline || r.frozenLeft !== null || r.deadline > now - 60 * 60_000);
+    shown.sort((a, b) => (a.deadline || Infinity) - (b.deadline || Infinity));
+    return res.json({ success: true, live: shown, now, canReview: !!req.canReview });
   } catch (e: any) { return fail(res, 500, e.message); }
 });
 
@@ -374,7 +398,7 @@ router.get("/:tenantId/exams/:id/attempts", ...view, checkIds, async (req: any, 
     if (!exam) return fail(res, 404, "Экзамен не найден");
     const list = await examAttempts(t, exam.id, exam);
     const full = req.query.full === "1";
-    return res.json({ success: true, serverNow: Date.now(), attempts: full ? list.map(a => (({ token: _t, questions: _q, ...rest }: any) => rest)(a)) : await withCards(t, list.map(a => toRow(a))) });
+    return res.json({ success: true, serverNow: Date.now(), attempts: full ? list.map(a => (({ token: _t, movedTokens: _m, questions: _q, ...rest }: any) => rest)(a)) : await withCards(t, list.map(a => toRow(a))) });
   } catch (e: any) { return fail(res, 500, e.message); }
 });
 
@@ -395,7 +419,7 @@ async function withCards(t: string, rows: AttemptRow[]): Promise<AttemptRow[]> {
   });
 }
 
-async function loadAttempt(t: string, id: string) {
+export async function loadAttempt(t: string, id: string) {
   const s = await col(t, "exam_attempts").doc(id).get();
   return s.exists ? ({ ...(s.data() as any), id: s.id } as Attempt & { questions: Record<string, any>; token: string }) : null;
 }
@@ -405,7 +429,7 @@ router.get("/:tenantId/attempts/:aid", ...viewOrApplicant("attempt"), checkIds, 
     const t = req.params.tenantId;
     const a = await loadAttempt(t, req.params.aid);
     if (!a) return fail(res, 404, "Работа не найдена");
-    const { token: _t, ...rest } = a;
+    const { token: _t, movedTokens: _m, ...rest } = a as typeof a & { movedTokens?: string[] };
     // Ключи ответов — только проверяющим и выше.
     if (!req.canReview && rest.questions) rest.questions = Object.fromEntries(Object.entries(rest.questions).map(([k, q]: any) => [k, { ...q, answer: "" }]));
     const card = (await withCards(t, [{ applicantId: rest.applicantId } as AttemptRow]))[0]?.card || null;
@@ -490,7 +514,7 @@ router.post("/:tenantId/attempts/:aid/review", ...review, checkIds, async (req: 
  */
 const LOCKED_MSG = "Результаты опубликованы — сначала снимите публикацию";
 const LOCKED_ACTIONS = new Set(["decision", "recheck", "annul", "delete", "group"]);
-async function publishedNow(t: string, a: Attempt): Promise<boolean> {
+export async function publishedNow(t: string, a: Attempt): Promise<boolean> {
   if (a.applicantId) {
     const card = await applicantById(t, String(a.applicantId));
     if (card) return !!candidateOf(card)?.published;
@@ -499,7 +523,7 @@ async function publishedNow(t: string, a: Attempt): Promise<boolean> {
 }
 
 /** Что может проверяющий; остальное — только тот, кто управляет экзаменами. */
-const REVIEW_ACTIONS = new Set(["publish", "unpublish", "finish", "recheck", "extend", "group", "send_ready"]);
+const REVIEW_ACTIONS = new Set(["publish", "unpublish", "finish", "recheck", "extend", "group", "send_ready", "annul", "restore", "pause", "resume", "message", "restart", "restore_copy"]);
 
 /** Аннулировали или удалили пересдачу — в зачёт возвращается работа, которую она заменила. */
 async function unsupersede(t: string, a: Attempt) {
@@ -538,12 +562,14 @@ async function cardOf(t: string, req: any, a: Attempt, exam?: Exam | null): Prom
 }
 const skipText = (s: { reason: string; code?: string }) => (s.code === "no_decision" ? SKIP_NO_DECISION : s.reason);
 
-async function applyAction(t: string, req: any, a: Attempt & { questions: Record<string, any>; token: string }, exam: Exam | null, action: string, body: any): Promise<{ error?: [number, string]; deleted?: boolean; recheck?: any; email?: { sent: boolean; reason?: string; skipped?: boolean } }> {
+export async function applyAction(t: string, req: any, a: Attempt & { questions: Record<string, any>; token: string }, exam: Exam | null, action: string, body: any): Promise<{ error?: [number, string]; deleted?: boolean; recheck?: any; email?: { sent: boolean; reason?: string; skipped?: boolean } }> {
   if (!REVIEW_ACTIONS.has(action) && !req.canEdit) return { error: [403, "Это действие доступно тому, кто управляет экзаменами"] };
   if (LOCKED_ACTIONS.has(action) && await publishedNow(t, a)) return { error: [409, LOCKED_MSG] };
   const ref = col(t, "exam_attempts").doc(a.id);
   const now = Date.now();
   let detail = "";
+  // Перед тем, что меняет или закрывает работу, — копия ответов.
+  if (["annul", "finish", "recheck", "delete", "restore_copy"].includes(action)) await backupAttempt(t, a, `Перед действием: ${(ATTEMPT_ACTION[action] || action).toLowerCase()}`, who(req));
   switch (action) {
     case "publish": {
       if (a.status !== "finished") return { error: [409, "Опубликовать можно только сданную работу"] };
@@ -583,7 +609,35 @@ async function applyAction(t: string, req: any, a: Attempt & { questions: Record
       await ref.update({ published: false, publishedAt: null, publishAt: null });
       break;
     }
+    case "pause": case "resume": {
+      const by = String(req.user?.name || who(req));
+      const x = action === "pause" ? await pauseAttempt(t, a.id, req.emergency ? "emergency" : "proctor", by) : await resumeAttempt(t, a.id, by);
+      if (x.error) return { error: [409, x.error] };
+      break;
+    }
+    case "message": case "restart": {
+      if (a.status !== "in_progress") return { error: [409, "Работа уже не идёт"] };
+      const text = str(body?.text, 300);
+      if (action === "message" && !text) return { error: [400, "Напишите сообщение"] };
+      await sendCommand(t, a.id, a.examId, action, String(req.user?.name || who(req)), text);
+      detail = text;
+      break;
+    }
+    case "restore_copy": {
+      const b = (await tcol(t, "exam_backups").doc(/^[\w-]{4,64}$/.test(String(body?.backupId)) ? String(body.backupId) : "-").get()).data() as BackupDoc | undefined;
+      if (!b || b.attemptId !== a.id) return { error: [404, "Копия не найдена"] };
+      if (await publishedNow(t, a)) return { error: [409, LOCKED_MSG] };
+      const known = Object.fromEntries(Object.entries(b.answers || {}).filter(([k]) => own(a.questions, k)));
+      await ref.update({ answers: known, ...(a.status === "finished" ? { result: gradeAttempt(a.sections, a.questions, known, exam?.settings || DEFAULT_SETTINGS, a.review?.overrides || {}) } : {}) });
+      // Экран ученика берёт ответы заново.
+      if (a.status === "in_progress") await sendCommand(t, a.id, a.examId, "restart", String(req.user?.name || who(req)));
+      detail = `${new Date(b.at).toISOString().slice(0, 16).replace("T", " ")} UTC · ответов ${b.answered}`;
+      break;
+    }
     case "annul":
+      if (a.status === "annulled") return { error: [409, "Работа уже аннулирована"] };
+      // Время останавливается: если решение отменят, ученик продолжит с того же места.
+      if (a.status === "in_progress" && a.sections[a.current]?.deadline && !a.pause) await pauseAttempt(t, a.id, "proctor", String(req.user?.name || who(req)));
       await ref.update({ status: "annulled", published: false, annulledAt: now, annulledBy: who(req), annulReason: str(body?.reason, 300) });
       await unsupersede(t, a);
       detail = str(body?.reason, 300);
@@ -598,7 +652,7 @@ async function applyAction(t: string, req: any, a: Attempt & { questions: Record
       if (a.status !== "in_progress" || !exam) return { error: [409, "Работа уже не идёт"] };
       const result = gradeAttempt(a.sections, a.questions, a.answers, exam.settings, a.review?.overrides || {});
       const sections = a.sections.map(s => ({ ...s, finishedAt: s.finishedAt || now }));
-      await ref.update({ status: "finished", finishedAt: now, sections, result, finishedBy: who(req) });
+      await ref.update({ status: "finished", finishedAt: now, sections, result, finishedBy: who(req), pause: null });
       await supersedeOthers(t, { ...(a as any), status: "finished" });
       await notifyTested(t, { ...(a as any), result }, exam);
       break;
@@ -609,7 +663,9 @@ async function applyAction(t: string, req: any, a: Attempt & { questions: Record
       if (a.status !== "in_progress") return { error: [409, "Работа уже не идёт"] };
       const cur = a.sections[a.current];
       if (!cur?.deadline) return { error: [409, "Раздел ещё не начат"] };
-      const sections = a.sections.map((s, k) => (k === a.current ? { ...s, deadline: Math.max(now, (s.deadline || now) + min * 60_000), minutes: Math.max(1, s.minutes + min) } : s));
+      // На паузе время стоит с её начала — меньше этого момента срок не опускаем.
+      const floor = a.pause ? a.pause.at : now;
+      const sections = a.sections.map((s, k) => (k === a.current ? { ...s, deadline: Math.max(floor, (s.deadline || now) + min * 60_000), minutes: Math.max(1, s.minutes + min) } : s));
       await ref.update({ sections });
       detail = `${min > 0 ? "+" : ""}${min} мин · ${cur.title}`;
       break;
@@ -654,6 +710,8 @@ async function applyAction(t: string, req: any, a: Attempt & { questions: Record
     }
     default: return { error: [400, "Неизвестное действие"] };
   }
+  // Ученик узнаёт об этом сразу, а не при следующем сигнале.
+  if (["annul", "restore", "finish", "extend"].includes(action)) await bumpSignal(a.id);
   await examHistory(t, req, { examId: a.examId, attemptId: a.id, action: ATTEMPT_ACTION[action] || action, detail: [a.student?.name || "", detail].filter(Boolean).join(" · ") });
   return {};
 }
@@ -717,23 +775,29 @@ router.post("/:tenantId/attempts-bulk", ...review, async (req: any, res: any) =>
   } catch (e: any) { return fail(res, 500, e.message); }
 });
 
-/** Во время экзамена — всем идущим работам: продлить время или досдать. { action: "extend" | "finish", minutes? } */
+/** Во время экзамена — всем идущим работам или отмеченным (ids): время, пауза, сообщение, перезапуск, досдать. */
 router.post("/:tenantId/exams/:id/live", ...review, checkIds, async (req: any, res: any) => {
   try {
     const t = req.params.tenantId;
     const exam = await loadExam(t, req.params.id);
     if (!exam) return fail(res, 404, "Экзамен не найден");
     const action = String(req.body?.action || "");
-    if (!["extend", "finish"].includes(action)) return fail(res, 400, "Неизвестное действие");
+    const WIDE: Record<string, string> = { extend: "Продлено время", finish: "Досданы идущие работы", pause: "Пауза", resume: "Продолжено", message: "Сообщение", restart: "Перезапуск экрана" };
+    if (!WIDE[action]) return fail(res, 400, "Неизвестное действие");
+    const only = Array.isArray(req.body?.ids) ? new Set(req.body.ids.map(String)) : null;
     const snap = await col(t, "exam_attempts").where("examId", "==", exam.id).where("status", "==", "in_progress").get();
     let ok = 0; const errors: { id: string; error: string }[] = [];
-    for (const d of snap.docs) {
-      const a = { ...(d.data() as any), id: d.id };
-      if (action === "extend" && !a.sections?.[a.current]?.deadline) continue;
-      const out = await applyAction(t, req, a, exam, action, req.body);
-      if (out.error) errors.push({ id: d.id, error: out.error[1] }); else ok++;
+    const todo = snap.docs.map(d => ({ ...(d.data() as any), id: d.id })).filter(a => {
+      if (only && !only.has(a.id)) return false;
+      if (["extend", "pause"].includes(action) && !a.sections?.[a.current]?.deadline) return false;
+      return !((action === "pause" && a.pause) || (action === "resume" && !a.pause));
+    });
+    // По десять сразу: по одному класс из ста человек не уложился бы в минуту, отведённую запросу.
+    for (let i = 0; i < todo.length; i += 10) {
+      const outs = await Promise.all(todo.slice(i, i + 10).map(a => applyAction(t, req, a, exam, action, req.body).catch(e => ({ error: [500, String(e?.message || e)] as [number, string] }))));
+      outs.forEach((o, k) => { if (o.error) errors.push({ id: todo[i + k].id, error: o.error[1] }); else ok++; });
     }
-    await examHistory(t, req, { examId: exam.id, action: action === "finish" ? "Досданы все идущие работы" : "Продлено время всем", detail: action === "extend" ? `${req.body?.minutes} мин · работ: ${ok}` : `работ: ${ok}` });
+    await examHistory(t, req, { examId: exam.id, action: `${WIDE[action]}${only ? "" : " всем"}`, detail: action === "extend" ? `${req.body?.minutes} мин · работ: ${ok}` : action === "message" ? `${str(req.body?.text, 300)} · работ: ${ok}` : `работ: ${ok}` });
     return res.json({ success: true, ok, errors });
   } catch (e: any) { return fail(res, 500, e.message); }
 });

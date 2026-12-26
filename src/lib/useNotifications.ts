@@ -13,6 +13,8 @@ export interface AppNotification {
   event?: string;
   read: boolean;
   actionUrl?: string;
+  /** Нарушение на экзамене: важность события. */
+  severity?: string;
   /** Приём: чья карточка — открытый список и карточка обновляются сами. */
   applicantId?: string;
   /** Письмо не ушло: запись журнала — для «Переотправить». */

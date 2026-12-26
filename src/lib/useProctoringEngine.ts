@@ -76,27 +76,23 @@ export interface WarningMessage {
 }
 
 export const PROCTORING_WARNING_MESSAGES: Record<ProctoringEvent['type'], WarningMessage> = {
-  GAZE_LEFT:  { icon: '👀', title: 'А куда это мы смотрим?', body: 'Взгляд ушёл в сторону. Смотри на экран.', severity: 'MEDIUM' },
-  GAZE_RIGHT: { icon: '👀', title: 'А куда это мы смотрим?', body: 'Взгляд ушёл в сторону. Смотри на экран.', severity: 'MEDIUM' },
-  EXTRA_FACE: { icon: '😠', title: 'Мне вам оценку на двоих делить?', body: 'В кадре второй человек. Тест проходят в одиночку.', severity: 'HIGH' },
-  FACE_LOST:  { icon: '🫥', title: 'Вернись в кадр', body: 'Лицо не видно. Сядь перед камерой.', severity: 'HIGH' },
-  HAND_BELOW: { icon: '✋', title: 'Держи руки на виду', body: 'Руки должны быть видны на столе.', severity: 'MEDIUM' },
-  SWIPE:      { icon: '😠', title: 'Без подсказок!', body: 'Жесты руками запрещены.', severity: 'HIGH' },
-  PHONE_DETECTED:    { icon: '📱', title: 'УБЕРИ ТЕЛЕФОН', body: 'Телефон в кадре. Устройства запрещены.', severity: 'HIGH' },
-  BOOK_DETECTED:     { icon: '📖', title: 'Убери конспект', body: 'Книга или конспект в кадре.', severity: 'HIGH' },
-  SPEECH_CHEAT_DETECTED:   { icon: '🤫', title: 'Не разговаривай', body: 'Разговоры и просьбы о помощи запрещены.', severity: 'HIGH' },
-  GESTURE_SIGNAL_DETECTED: { icon: '😠', title: 'Без подсказок!', body: 'Сигнал пальцами зафиксирован.', severity: 'HIGH' },
-  CAMERA_OFF: { icon: '📷', title: 'Эй, камеру включи', body: 'Камера отключена во время теста.', severity: 'HIGH' },
-  PASTE_DETECTED:    { icon: '📋', title: 'Вставка текста запрещена', body: 'Обнаружена вставка из буфера обмена.', severity: 'HIGH' },
-  // Suppressed inside the real exam: Testing.tsx runs its own blur/tab budget
-  // with a suspend flow, and two systems punishing the same action confused
-  // students who had already been warned once.
-  TAB_SWITCH:        { icon: '🔀', title: 'Вернись на страницу теста', body: 'Смена вкладки зафиксирована.', severity: 'HIGH' },
-  // Light anomaly is telemetry-only now — kept for type completeness.
-  LIGHT_ANOMALY:     { icon: '💡', title: '', body: '', severity: 'LOW' },
-  // Lip reading is disabled — telemetry runs but never warns.
-  SILENT_LIP_SPEAKING_DETECTED: { icon: '👄', title: '', body: 'Нарушений не выявлено', severity: 'LOW' },
-  FAST_ANSWER: { icon: '⚡', title: '', body: '', severity: 'LOW' }, // disabled
+  GAZE_LEFT:  { icon: '', title: 'Смотрите на экран', body: 'Записан взгляд в сторону.', severity: 'MEDIUM' },
+  GAZE_RIGHT: { icon: '', title: 'Смотрите на экран', body: 'Записан взгляд в сторону.', severity: 'MEDIUM' },
+  EXTRA_FACE: { icon: '', title: 'В кадре другой человек', body: 'Тест выполняется самостоятельно.', severity: 'HIGH' },
+  FACE_LOST:  { icon: '', title: 'Вас не видно в кадре', body: 'Сядьте перед камерой.', severity: 'HIGH' },
+  HAND_BELOW: { icon: '', title: 'Держите руки на столе', body: 'Руки должны быть видны.', severity: 'MEDIUM' },
+  SWIPE:      { icon: '', title: 'Записан жест руками', body: 'Жесты во время теста запрещены.', severity: 'HIGH' },
+  PHONE_DETECTED:    { icon: '', title: 'В кадре телефон', body: 'Уберите телефон со стола.', severity: 'HIGH' },
+  BOOK_DETECTED:     { icon: '', title: 'В кадре книга или записи', body: 'Уберите их со стола.', severity: 'HIGH' },
+  SPEECH_CHEAT_DETECTED:   { icon: '', title: 'Записан разговор', body: 'Разговоры во время теста запрещены.', severity: 'HIGH' },
+  GESTURE_SIGNAL_DETECTED: { icon: '', title: 'Записан жест руками', body: 'Жесты во время теста запрещены.', severity: 'HIGH' },
+  CAMERA_OFF: { icon: '', title: 'Камера отключена', body: 'Включите камеру.', severity: 'HIGH' },
+  PASTE_DETECTED:    { icon: '', title: 'Вставка текста запрещена', body: 'Попытка записана.', severity: 'HIGH' },
+  TAB_SWITCH:        { icon: '', title: 'Вернитесь к тесту', body: 'Уход со страницы записан.', severity: 'HIGH' },
+  // Без предупреждений на экране: только для полноты типов.
+  LIGHT_ANOMALY:     { icon: '', title: '', body: '', severity: 'LOW' },
+  SILENT_LIP_SPEAKING_DETECTED: { icon: '', title: '', body: '', severity: 'LOW' },
+  FAST_ANSWER: { icon: '', title: '', body: '', severity: 'LOW' },
 };
 
 // ── 1. DISTANCE-INDEPENDENT MAR (MOUTH ASPECT RATIO) VISEME CLASSIFIER ──

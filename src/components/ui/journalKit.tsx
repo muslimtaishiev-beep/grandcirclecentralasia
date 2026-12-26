@@ -12,7 +12,8 @@ export const btnPrimary = "inline-flex items-center gap-1.5 px-3 py-2 rounded-lg
 /** Открытые окна по порядку: Esc закрывает только верхнее, а не всю стопку. */
 const openModals: symbol[] = [];
 
-export function Modal({ title, onClose, children, wide, xwide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean; xwide?: boolean }) {
+/** Esc для любого окна поверх страницы: срабатывает только у верхнего. */
+export function useEscape(onClose: () => void) {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -22,6 +23,10 @@ export function Modal({ title, onClose, children, wide, xwide }: { title: string
     window.addEventListener("keydown", k);
     return () => { window.removeEventListener("keydown", k); openModals.splice(openModals.indexOf(me), 1); };
   }, []);
+}
+
+export function Modal({ title, onClose, children, wide, xwide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean; xwide?: boolean }) {
+  useEscape(onClose);
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 sm:p-3 overflow-y-auto" onMouseDown={onClose}>
       {/* Телефон — на весь экран: окно с отступами по краям там лишь отнимает место.

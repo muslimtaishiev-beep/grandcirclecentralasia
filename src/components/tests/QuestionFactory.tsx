@@ -1,10 +1,14 @@
 import React from 'react';
 import DOMPurify from 'dompurify';
+import '../../pages/public/exam/exam.css';
 
 interface Props {
   question: any;
   value: any;
   onChange: (val: any) => void;
+  /** Варианты, которые ученик зачеркнул. Есть onStrike — рядом с вариантом появляется кнопка. */
+  struck?: string[];
+  onStrike?: (option: string) => void;
 }
 
 // Helper: parse matrix state into Record<rowKey, colVal>
@@ -48,13 +52,14 @@ function parseOrderingState(value: any, defaultItems: any[]): string[] {
   return (defaultItems || []).map(i => typeof i === 'string' ? i : (i.text || i.label));
 }
 
-function QuestionFactoryInner({ question, value, onChange }: Props) {
+function QuestionFactoryInner({ question, value, onChange, struck, onStrike }: Props) {
   if (!question) return null;
 
   const rawType = (question.type || 'multiple_choice').toString().toLowerCase().replace(/[^a-z0-9]/g, '');
 
-  const promptText = question.text || question.prompt || question.content?.prompt || '';
-  const htmlPrompt = question.html || question.content?.html;
+  // «[gap]» — место пропуска в банке; ученик видит пустую черту.
+  const promptText = String(question.text || question.prompt || question.content?.prompt || '').replace(/\[gap\]/gi, '______');
+  const htmlPrompt = String(question.html || question.content?.html || '').replace(/\[gap\]/gi, '______');
   const instruction = question.instruction || question.content?.instruction;
 
   // Type Classifications
@@ -68,23 +73,23 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
   const isTwoStep = rawType === 'twostep';
 
   return (
-    <div className="bg-white p-6 md:p-8 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+    <div className="qf ex-text p-5 md:p-7 rounded border border-[var(--ql)] space-y-5">
       
       {/* Question Prompt */}
       {htmlPrompt ? (
         <h3 
-          className="text-lg md:text-xl font-bold text-slate-800 leading-relaxed font-sans" 
+          className="text-[1.06em] font-medium leading-relaxed" 
           dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(htmlPrompt) }} 
         />
       ) : (
-        <h3 className="text-lg md:text-xl font-bold text-slate-800 leading-relaxed font-sans">
+        <h3 className="text-[1.06em] font-medium leading-relaxed">
           {promptText}
         </h3>
       )}
 
       {/* Optional Instruction */}
       {instruction && (
-        <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+        <p className="text-[0.85em] text-[var(--qm)]">
           {instruction}
         </p>
       )}
@@ -94,34 +99,22 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
         <div className="space-y-3 pt-2">
           {(question.options || question.content?.options || []).map((opt: string, idx: number) => {
             const isSelected = value === opt;
+            const isStruck = !!struck?.includes(opt);
             const optionsHtml = question.optionsHtml || question.content?.optionsHtml || [];
             const optHtml = optionsHtml[idx] || opt;
 
             return (
-              <label 
-                key={idx} 
-                className={`flex items-center space-x-3.5 p-4 border-2 rounded-2xl cursor-pointer transition-all ${
-                  isSelected 
-                    ? 'border-purple-600 bg-purple-50/80 shadow-xs' 
-                    : 'border-slate-200 hover:border-purple-300 hover:bg-slate-50'
-                }`}
-              >
-                <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
-                  isSelected ? 'border-purple-600 bg-purple-600' : 'border-slate-300'
-                }`}>
-                  {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
-                </div>
-                <span 
-                  className="text-slate-800 font-medium text-base leading-snug" 
-                  dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(optHtml) }} 
-                />
-                <input
-                  type="radio"
-                  className="hidden"
-                  checked={isSelected}
-                  onChange={() => onChange(opt)}
-                />
-              </label>
+              <div key={idx} className="flex items-stretch gap-2">
+                <label className={`flex-1 min-w-0 flex items-center gap-3 p-3.5 border rounded cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--qa)] ${isSelected ? 'border-[var(--qa)] bg-[var(--qas)]' : 'border-[var(--ql)] hover:border-[var(--qa)]'}`}>
+                  <input type="radio" name={`qf-${question.id || 'q'}`} className="sr-only" checked={isSelected} onChange={() => onChange(opt)} />
+                  <span aria-hidden className={`w-6 h-6 rounded-full border grid place-items-center shrink-0 text-[13px] ${isSelected ? 'border-[var(--qa)] bg-[var(--qa)] text-[var(--qo)]' : 'border-[var(--qm)] text-[var(--qm)]'}`}>{'АБВГДЕЖЗИКЛМ'[idx] || idx + 1}</span>
+                  <span className={`leading-snug min-w-0 break-words ${isStruck ? 'line-through opacity-50' : ''}`} dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(optHtml) }} />
+                </label>
+                {onStrike && (
+                  <button type="button" onClick={() => onStrike(opt)} aria-pressed={isStruck} aria-label={isStruck ? 'Вернуть вариант' : 'Зачеркнуть вариант'} title={isStruck ? 'Вернуть' : 'Зачеркнуть'}
+                    className="shrink-0 w-10 border border-[var(--ql)] rounded text-[var(--qm)] hover:border-[var(--qa)] cursor-pointer"><span className="line-through">{'АБВГДЕЖЗИКЛМ'[idx] || idx + 1}</span></button>
+                )}
+              </div>
             );
           })}
         </div>
@@ -130,10 +123,10 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
       {/* 2. TEXT / NUMBER INPUT / FREE TEXT */}
       {isTextInput && (
         <div className="pt-2">
-          <input
+          <input autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
             type={rawType === 'numberinput' ? 'number' : 'text'}
-            className="w-full border-b-2 border-slate-300 bg-slate-50/50 text-xl py-3 px-4 rounded-t-xl focus:outline-none focus:border-purple-600 focus:bg-white transition-all font-mono text-slate-900"
-            placeholder="Введите ваш ответ..."
+            className="w-full border border-[var(--ql)] bg-[var(--qb)] text-[1em] py-2.5 px-3.5 rounded focus:outline-none focus:border-[var(--qa)]"
+            placeholder="Ответ"
             value={value || ''}
             onChange={(e) => onChange(e.target.value)}
           />
@@ -164,21 +157,21 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
                 крайний столбец. Широкие таблицы по-прежнему прокручиваются. */}
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b-2 border-slate-200 bg-slate-50/80">
-                  <th className="p-2 sm:p-3 text-[10px] sm:text-xs font-bold uppercase tracking-wider text-slate-500"><span className="hidden sm:inline">Элемент</span></th>
+                <tr className="border-b border-[var(--ql)] bg-[var(--qs)]">
+                  <th className="p-2 sm:p-3 text-[0.8em] font-medium text-[var(--qm)]"></th>
                   {cols.map((col: string, idx: number) => (
-                    <th key={idx} className="p-1.5 sm:p-3 text-[10px] sm:text-xs font-bold uppercase sm:tracking-wider text-center text-slate-700 break-words hyphens-auto align-bottom" lang="ru">
+                    <th key={idx} className="p-1.5 sm:p-3 text-[0.8em] font-medium text-center break-words hyphens-auto align-bottom" lang="ru">
                       {col}
                     </th>
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-[var(--ql)]">
                 {rows.map((row: any, rIdx: number) => {
                   const rowLabel = typeof row === 'string' ? row : (row.label || row.name || `Элемент ${rIdx + 1}`);
                   return (
-                    <tr key={rIdx} className="hover:bg-slate-50 transition-colors">
-                      <td className="p-2 sm:p-3.5 text-sm font-semibold text-slate-800 break-words">{rowLabel}</td>
+                    <tr key={rIdx} className="hover:bg-[var(--qs)]">
+                      <td className="p-2 sm:p-3 text-[0.92em] break-words">{rowLabel}</td>
                       {cols.map((col: string, cIdx: number) => {
                         const cellVal = currentMap[rowLabel] || '';
                         const isSelected = cellVal === col || (cellVal && col.startsWith(cellVal)) || (col && cellVal.startsWith(col));
@@ -188,10 +181,10 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
                               type="button"
                               onClick={() => handleCellClick(rowLabel, col)}
                               className={`w-7 h-7 sm:w-6 sm:h-6 rounded-full border-2 mx-auto flex items-center justify-center transition-all cursor-pointer ${
-                                isSelected ? 'border-purple-600 bg-purple-600' : 'border-slate-300 hover:border-purple-400'
+                                isSelected ? 'border-[var(--qa)] bg-[var(--qa)]' : 'border-[var(--qm)] hover:border-[var(--qa)]'
                               }`}
                             >
-                              {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
+                              {isSelected && <div className="w-2 h-2 rounded-full bg-[var(--qo)]" />}
                             </button>
                           </td>
                         );
@@ -225,14 +218,14 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
               {dropdownItems.map((item: any, idx: number) => {
                 const itemVal = selectedList[idx] || '';
                 return (
-                  <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-slate-50 rounded-2xl border border-slate-200">
-                    <span className="font-medium text-slate-800 text-sm">{item.label}</span>
+                  <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded border border-[var(--ql)]">
+                    <span className="text-[0.95em]">{item.label}</span>
                     <select
                       value={itemVal}
                       onChange={(e) => handleSelectChange(idx, e.target.value)}
-                      className="px-4 py-2 bg-white border-2 border-slate-200 rounded-xl font-medium text-slate-800 text-sm focus:outline-none focus:border-purple-600 transition cursor-pointer"
+                      className="px-3 py-2 bg-[var(--qb)] border border-[var(--ql)] rounded text-[0.95em] focus:outline-none focus:border-[var(--qa)] cursor-pointer"
                     >
-                      <option value="">-- Выберите вариант --</option>
+                      <option value="">Выберите</option>
                       {(item.options || []).map((opt: string, oIdx: number) => (
                         <option key={oIdx} value={opt}>{opt}</option>
                       ))}
@@ -250,9 +243,9 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
               <select
                 value={value || ''}
                 onChange={(e) => onChange(e.target.value)}
-                className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-200 rounded-2xl font-bold text-slate-800 text-base focus:outline-none focus:border-purple-600 focus:bg-white transition cursor-pointer"
+                className="w-full px-3 py-2.5 bg-[var(--qb)] border border-[var(--ql)] rounded text-[1em] focus:outline-none focus:border-[var(--qa)] cursor-pointer"
               >
-                <option value="">-- Выберите правильный вариант --</option>
+                <option value="">Выберите</option>
                 {inlineOptions.map((opt: string, idx: number) => (
                   <option key={idx} value={opt}>{opt}</option>
                 ))}
@@ -278,28 +271,28 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
 
         return (
           <div className="space-y-3 pt-2">
-            <p className="text-xs font-semibold text-slate-400">Упорядочите элементы, нажимая стрелки вверх/вниз:</p>
+            <p className="text-[0.85em] text-[var(--qm)]">Расставьте по порядку:</p>
             {currentList.map((itemText: string, idx: number) => {
               return (
-                <div key={idx} className="flex items-center justify-between p-4 bg-slate-50 border-2 border-slate-200 rounded-2xl text-slate-800 font-bold text-sm">
+                <div key={idx} className="flex items-center justify-between p-3 border border-[var(--ql)] rounded text-[0.95em]">
                   <span>{idx + 1}. {itemText}</span>
                   <div className="flex items-center gap-2">
                     {idx > 0 && (
                       <button
                         type="button"
                         onClick={() => moveItem(idx, idx - 1)}
-                        className="px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs hover:bg-slate-100 transition cursor-pointer"
+                        className="px-2.5 py-1 border border-[var(--ql)] rounded text-[0.85em] hover:border-[var(--qa)] cursor-pointer"
                       >
-                        ▲ Вверх
+                        Выше
                       </button>
                     )}
                     {idx < currentList.length - 1 && (
                       <button
                         type="button"
                         onClick={() => moveItem(idx, idx + 1)}
-                        className="px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs hover:bg-slate-100 transition cursor-pointer"
+                        className="px-2.5 py-1 border border-[var(--ql)] rounded text-[0.85em] hover:border-[var(--qa)] cursor-pointer"
                       >
-                        ▼ Вниз
+                        Ниже
                       </button>
                     )}
                   </div>
@@ -341,7 +334,7 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
 
         return (
           <div className="pt-2">
-            <div className="p-6 bg-slate-50 border-2 border-slate-200 rounded-3xl leading-relaxed text-base font-medium text-slate-800 flex flex-wrap items-center gap-y-3 gap-x-1.5">
+            <div className="p-4 border border-[var(--ql)] rounded leading-relaxed text-[1em] flex flex-wrap items-center gap-y-3 gap-x-1.5">
               {segments.map((seg: any, idx: number) => {
                 if (seg.type === 'text') {
                   return (
@@ -354,13 +347,13 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
                   const inputId = seg.id || `input_${idx}`;
                   const val = currentInputs[inputId] || '';
                   return (
-                    <input
+                    <input autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
                       key={idx}
                       type="text"
                       value={val}
                       onChange={(e) => handleInputChange(inputId, e.target.value)}
-                      placeholder="буква(ы)..."
-                      className="w-28 px-3 py-1.5 bg-white border-2 border-purple-300 focus:border-purple-600 rounded-xl font-bold text-slate-900 text-center focus:outline-none transition-all shadow-xs"
+                      placeholder=""
+                      className="w-28 px-2 py-1 bg-[var(--qb)] border border-[var(--ql)] focus:border-[var(--qa)] rounded text-center focus:outline-none"
                     />
                   );
                 }
@@ -398,15 +391,15 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
 
         return (
           <div className="pt-2">
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">
-              Нажимайте на позиции `(1)`, `(2)`..., чтобы поставить или убрать запятую:
+            <p className="text-[0.85em] text-[var(--qm)] mb-3">
+              Нажмите на номер, чтобы поставить или убрать запятую:
             </p>
-            <div className="p-6 bg-slate-50 border-2 border-slate-200 rounded-3xl leading-loose text-lg font-medium text-slate-800 flex flex-wrap items-center gap-2">
+            <div className="p-4 border border-[var(--ql)] rounded leading-loose text-[1em] flex flex-wrap items-center gap-2">
               {segments.map((seg: any, idx: number) => {
                 const segId = seg.id;
                 if (!segId) {
                   return (
-                    <span key={idx} className="text-slate-800 font-semibold">
+                    <span key={idx} className="">
                       {seg.text}
                     </span>
                   );
@@ -419,14 +412,14 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
                     key={idx}
                     type="button"
                     onClick={() => toggleSegment(String(segId))}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-sm font-bold transition-all cursor-pointer border-2 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[0.88em] cursor-pointer border ${
                       isSelected
-                        ? 'border-purple-600 bg-purple-600 text-white shadow-md scale-105'
-                        : 'border-slate-300 bg-white text-slate-700 hover:border-purple-400 hover:text-purple-700'
+                        ? 'border-[var(--qa)] bg-[var(--qa)] text-[var(--qo)]'
+                        : 'border-[var(--ql)] hover:border-[var(--qa)]'
                     }`}
                   >
                     <span>({segId})</span>
-                    {isSelected ? <span className="font-extrabold text-white text-base">,</span> : <span className="text-slate-400 text-xs">+ запятая</span>}
+                    {isSelected ? <span className="font-bold">,</span> : <span className="text-[var(--qm)] text-[0.85em]">запятая</span>}
                   </button>
                 );
               })}
@@ -440,16 +433,16 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
         <div className="space-y-3 pt-2">
           <ol className="space-y-2">
             {(question.options || question.content?.options || []).map((opt: string, idx: number) => (
-              <li key={idx} className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 text-sm leading-relaxed">{opt}</li>
+              <li key={idx} className="p-3 border border-[var(--ql)] rounded text-[0.95em] leading-relaxed">{opt}</li>
             ))}
           </ol>
           {(question.step2Text || question.content?.step2Text) && (
-            <p className="text-sm font-semibold text-slate-600">{question.step2Text || question.content?.step2Text}</p>
+            <p className="text-[0.95em]">{question.step2Text || question.content?.step2Text}</p>
           )}
-          <input
+          <input autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
             type="text"
-            className="w-full border-b-2 border-slate-300 bg-slate-50/50 text-xl py-3 px-4 rounded-t-xl focus:outline-none focus:border-purple-600 focus:bg-white transition-all font-mono text-slate-900"
-            placeholder="Введите ваш ответ..."
+            className="w-full border border-[var(--ql)] bg-[var(--qb)] text-[1em] py-2.5 px-3.5 rounded focus:outline-none focus:border-[var(--qa)]"
+            placeholder="Ответ"
             value={value || ''}
             onChange={(e) => onChange(e.target.value)}
           />
@@ -458,13 +451,13 @@ function QuestionFactoryInner({ question, value, onChange }: Props) {
 
       {/* Fallback for unrecognized types */}
       {!isMultipleChoice && !isTextInput && !isMatrix && !isOrdering && !isDropdown && !isInlineInputs && !isClickableText && !isTwoStep && (
-        <div className="p-4 bg-amber-50 text-amber-800 rounded-2xl border border-amber-200 text-sm font-medium">
+        <div className="p-4 rounded border border-[var(--ql)] text-[0.95em]">
           Вопрос типа <b>{question.type}</b>:
           <div className="mt-2">
             <input
               type="text"
-              className="w-full border border-amber-300 rounded-xl p-3 bg-white text-slate-900 text-sm font-medium"
-              placeholder="Введите ваш ответ..."
+              className="w-full border border-[var(--ql)] rounded p-3 bg-[var(--qb)] text-[1em]"
+              placeholder="Ответ"
               value={value || ''}
               onChange={(e) => onChange(e.target.value)}
             />

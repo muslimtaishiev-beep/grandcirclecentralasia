@@ -21,6 +21,13 @@ import {
   type Attempt, type AttemptSection, type Exam, type FrozenQuestion,
 } from "../shared/examRun.js";
 
+import { isAnswerCorrect } from "../lib/scoringEngine.js";
+import { BEAT_MS, countEvents, LOST_MS, normalizeCode, sanitizeEvents, securityOf, topSeverity, TRANSFER_LEN, type AttemptPause, type SessionEvent } from "../shared/examSecurity.js";
+import { applyTrackDelta, emptyTrack, pushChange, type QuestionTrack, type Telemetry } from "../shared/examTelemetry.js";
+import {
+  alertProctors, appOf, applyGap, BACKUP_MS, backupAttempt, bumpAttempt, emptyLive, liveRef, mergeEvents, offlineProof, redeemCode, signalId, teleRef, waitLeft, addEvents, type LiveDoc,
+} from "../server/examSession.js";
+
 /**
  * «Экзамены»: страница ученика — без входа, по ссылке экзамена и PIN.
  *
@@ -39,9 +46,9 @@ const oops = (res: any, e: any) => { console.error("[exam-public]", e?.message |
 /** Запас на сеть: последний ответ, отправленный в последнюю секунду, не теряется. */
 const GRACE_MS = 45_000;
 
-type Full = Attempt & { token: string; questions: Record<string, FrozenQuestion> };
+export type Full = Attempt & { token: string; questions: Record<string, FrozenQuestion> };
 
-async function resolve(code: string): Promise<{ tenant: any; exam: Exam } | { error: string; status: number }> {
+export async function resolve(code: string): Promise<{ tenant: any; exam: Exam } | { error: string; status: number }> {
   if (!/^[A-Z0-9]{5,10}$/.test(code)) return { error: "Ссылка на экзамен неверна", status: 404 };
   const link = await db().collection("exam_links").doc(code).get();
   if (!link.exists) return { error: "Экзамен не найден", status: 404 };
@@ -56,10 +63,25 @@ async function resolve(code: string): Promise<{ tenant: any; exam: Exam } | { er
 
 const orgView = (t: any) => ({ id: str(t?.id, 80), name: str(t?.name, 120), consentText: str(t?.workspaceConfig?.registration?.consentText, 1200), ...tenantLogos(t) });
 
-async function byToken(t: string, token: string): Promise<Full | null> {
+export async function byToken(t: string, token: string): Promise<Full | null> {
   if (!/^[\w-]{20,60}$/.test(token)) return null;
   const snap = await col(t, "exam_attempts").where("token", "==", token).limit(1).get();
   return snap.empty ? null : ({ ...(snap.docs[0].data() as Full), id: snap.docs[0].id });
+}
+/** Работа по токену не найдена: её перенесли на другой компьютер или она исчезла. */
+async function lost(res: any, t: string, token: string) {
+  if (/^[\w-]{20,60}$/.test(token)) {
+    const moved = await col(t, "exam_attempts").where("movedTokens", "array-contains", token).limit(1).get();
+    if (!moved.empty) return fail(res, 410, "Работа продолжается на другом компьютере", { code: "moved" });
+  }
+  return fail(res, 404, "Работа не найдена", { reset: true });
+}
+const NEED_APP = "Этот экзамен сдают в приложении. Откройте его на компьютере и введите код теста.";
+/** Экзамен только в приложении, а запрос пришёл не из него. true — ответ уже отправлен. */
+async function appMissing(exam: Exam, req: any, res: any): Promise<boolean> {
+  if (securityOf(exam.settings).where !== "app" || (await appOf(req))) return false;
+  fail(res, 403, NEED_APP, { code: "app_required" });
+  return true;
 }
 
 /**
@@ -69,17 +91,18 @@ async function byToken(t: string, token: string): Promise<Full | null> {
  * ученика, его нажатие и досдача со стороны менеджера могут прийти
  * одновременно, и без проверки раздел «перескакивал» через следующий.
  */
-async function advance(t: string, exam: Exam, attemptId: string, expected: number, now = Date.now()): Promise<Full> {
+async function advance(t: string, exam: Exam, attemptId: string, expected: number, now = Date.now(), o: { force?: boolean } = {}): Promise<Full> {
   const ref = col(t, "exam_attempts").doc(attemptId);
   const out = await db().runTransaction(async tx => {
     const snap = await tx.get(ref);
     const a = { ...(snap.data() as Full), id: snap.id };
-    if (a.status !== "in_progress" || a.current !== expected) return { a, finished: false, changed: false };
+    // На паузе раздел не сдаётся: время стоит, и решает проктор.
+    if (a.status !== "in_progress" || a.current !== expected || (a.pause && !o.force)) return { a, finished: false, changed: false };
     const sections = a.sections.map(s => ({ ...s }));
     const cur = sections[a.current];
     if (cur && !cur.finishedAt) cur.finishedAt = now;
     const next = a.current + 1;
-    const patch: Partial<Full> = { sections };
+    const patch: Partial<Full> = { sections, ...(a.pause ? { pause: null } : {}) };
     if (next < sections.length) {
       // Следующий раздел начинается в момент окончания предыдущего: ушедший
       // ученик досдаёт разделы цепочкой, а не получает свежий таймер.
@@ -94,7 +117,11 @@ async function advance(t: string, exam: Exam, attemptId: string, expected: numbe
     tx.update(ref, JSON.parse(JSON.stringify(patch)));
     return { a: { ...a, ...patch } as Full, finished: patch.status === "finished", changed: true };
   });
-  if (out.changed) await bumpLive(t, out.a.applicantId ? ["exams", "admissions"] : ["exams"], out.a.applicantId || attemptId);
+  if (out.changed) {
+    await bumpAttempt(t, out.a);
+    await backupAttempt(t, out.a, `Сдан раздел «${out.a.sections[expected]?.title || expected + 1}»`);
+    await addEvents(t, attemptId, exam.id, [{ t: "SECTION", s: "INFO", at: now, d: out.a.sections[expected]?.title || "" }]);
+  }
   // Ученик сдал повторную попытку — прежняя больше не считается.
   if (out.finished) await supersedeOthers(t, out.a);
   // Без направления — экзаменаторам «Тест сдан», даже если работа сейчас сама попадёт в «Поступающие».
@@ -142,6 +169,17 @@ export async function supersedeOthers(t: string, a: Full) {
  */
 export async function finalizeIfExpired(t: string, exam: Exam, a0: Attempt, now = Date.now()): Promise<Attempt> {
   let a = a0 as Full;
+  if (a.status !== "in_progress") return a;
+  const due = a.pause || (a.sections[a.current]?.deadline && now > a.sections[a.current].deadline!);
+  if (due) {
+    // Пауза или пропавшая связь: время стоит. Ждём, сколько задано в экзамене, и сдаём с тем, что сохранено.
+    const w = waitLeft(a, (await liveRef(t, a.id).get()).data() as LiveDoc | undefined, exam, now);
+    if (w && w.left > 0) return a;
+    if (w) {
+      for (let guard = 0; guard < 25 && a.status === "in_progress"; guard++) a = await advance(t, exam, a.id, a.current, w.from, { force: true });
+      return a;
+    }
+  }
   for (let guard = 0; guard < 25 && a.status === "in_progress"; guard++) {
     const cur = a.sections[a.current];
     if (!cur?.deadline || now <= cur.deadline + GRACE_MS) break;
@@ -183,7 +221,7 @@ function fail1(key: string) {
 const identityKey = (st: Attempt["student"]) => `${digits(st.phone).slice(-9) ? `p:${digits(st.phone).slice(-9)}|` : ""}n:${nameKey(st.name)}`;
 
 /** То, что ученик видит про работу: без ключей и без чужих разделов. */
-function studentState(exam: Exam, a: Full) {
+export function studentState(exam: Exam, a: Full) {
   // Раздел ещё не запущен (ждём фото) — вопросы не показываем.
   const cur = a.status === "in_progress" && a.sections[a.current]?.deadline ? a.sections[a.current] : null;
   // Поступающему результаты открывает администрация после обратной связи — по QR направления, не здесь.
@@ -202,6 +240,8 @@ function studentState(exam: Exam, a: Full) {
       answers: Object.fromEntries(cur.questionIds.filter(id => a.answers[id] !== undefined).map(id => [id, a.answers[id]])),
     } : null,
     result: showNow && a.result ? publicResult(exam, a) : null,
+    /** Время стоит: сколько осталось у раздела и может ли продолжить только проктор. */
+    pause: a.status === "in_progress" && a.pause ? { reason: a.pause.reason, hold: !!a.pause.hold, leftMs: Math.max(0, (a.sections[a.current]?.deadline || a.pause.at) - a.pause.at) } : null,
     serverNow: Date.now(),
   };
 }
@@ -248,7 +288,9 @@ router.get("/:code", async (req: any, res: any) => {
         resultsMode: exam.settings.results.showToStudent,
         // У экзаменов, сохранённых до появления настройки, её нет — по умолчанию по одному.
         layout: exam.settings.display?.layout === "list" ? "list" : "paged",
+        security: securityOf(exam.settings),
       },
+      inApp: !!(await appOf(req)), serverNow: now,
     });
   } catch (e: any) { return oops(res, e); }
 });
@@ -329,10 +371,9 @@ async function createAttempt(exam: Exam, tenant: any, student: Attempt["student"
       } else sections.push({ ...p });
     });
     if (!sections.length) return { error: "Для экзамена нет вопросов — сообщите организатору", status: 503 };
-    // С фото таймер первого раздела запускается после снимка (/begin), иначе
-    // время на фотографию съедало бы время экзамена.
-    if (exam.settings.registration.photo) { sections[0].startedAt = null; sections[0].deadline = null; }
-    else { sections[0].startedAt = now; sections[0].deadline = now + sections[0].minutes * 60_000; }
+    // Таймер первого раздела запускает /begin — после вводных экранов и фото:
+    // проверка компьютера и знакомство с тестом не съедают время экзамена.
+    sections[0].startedAt = null; sections[0].deadline = null;
 
     let shortId = "";
     for (let k = 0; k < 8 && !shortId; k++) {
@@ -342,7 +383,9 @@ async function createAttempt(exam: Exam, tenant: any, student: Attempt["student"
     }
     const token = randomBytes(24).toString("base64url");
     const ref = col(t, "exam_attempts").doc();
-    const attempt: Full & { identity: string; consent: object } = {
+    const app = await appOf(req);
+    const attempt: Full & { identity: string; consent: object; app: object | null } = {
+      app,
       id: ref.id, tenantId: t, examId: exam.id, examTitle: exam.title, shortId, token, identity,
       student, status: "in_progress", startedAt: now, finishedAt: null, current: 0, sections, questions,
       answers: {}, result: null, review: { status: "none", overrides: {}, notes: {} },
@@ -379,6 +422,7 @@ router.post("/:code/start", async (req: any, res: any) => {
     if ("error" in r) return fail(res, r.status, r.error);
     const { exam, tenant } = r;
     if (!isWindowOpen(exam)) return fail(res, 403, exam.status === "open" ? "Экзамен сейчас закрыт — проверьте время начала" : "Экзамен не открыт для сдачи");
+    if (await appMissing(exam, req, res)) return;
     if (exam.settings.admission?.referralOnly) return fail(res, 403, "На этот экзамен входят только по направлению — отсканируйте QR-код с направления");
     const reg = exam.settings.registration;
     const student = {
@@ -447,6 +491,7 @@ router.post("/:code/start-referral", async (req: any, res: any) => {
     if (ap.referral && ap.referral.examId !== exam.id) ap.referral = await syncReferral(t, { ...ap, id: as.id }).catch(() => ap.referral);
     if (ap.referral?.examId !== exam.id) return fail(res, 403, ap.referral ? "Направление выдано на другой экзамен" : "Направление на тест пока не выдано");
     if (!isWindowOpen(exam)) return fail(res, 403, exam.status === "open" ? "Экзамен сейчас закрыт — проверьте время начала" : "Экзамен не открыт для сдачи");
+    if (await appMissing(exam, req, res)) return;
     if (!pinOk(exam, req, res)) return;
     const live = await col(t, "exam_attempts").where("examId", "==", exam.id).where("applicantId", "==", as.id).where("status", "==", "in_progress").limit(1).get();
     if (!live.empty) {
@@ -483,20 +528,130 @@ router.post("/:code/start-referral", async (req: any, res: any) => {
   } catch (e: any) { return oops(res, e); }
 });
 
+/**
+ * Сигнал: программа жива. Возвращает время, потерянное на обрыве связи, или
+ * ставит паузу до проктора, пишет метрики и события, отдаёт команды.
+ *
+ * instance — окно, в котором открыта работа: одновременно решать можно в
+ * одном. claim — «продолжить здесь» (первый запрос после загрузки страницы).
+ */
+async function touch(t: string, exam: Exam, id: string, body: any, app: { version: string; platform: string } | null): Promise<{ a: Full; live: LiveDoc; taken: boolean; events: SessionEvent[] }> {
+  const now = Date.now();
+  const instance = /^[\w-]{6,40}$/.test(String(body?.instance || "")) ? String(body.instance) : "";
+  const out = await db().runTransaction(async tx => {
+    const ref = col(t, "exam_attempts").doc(id);
+    const [as, ls, ts] = await tx.getAll(ref, liveRef(t, id), teleRef(t, id));
+    let a = { ...(as.data() as Full), id };
+    const prev = ls.data() as LiveDoc | undefined;
+    const live: LiveDoc = { ...emptyLive(exam.id), ...(prev || {}) };
+    if (a.status !== "in_progress") return { a, live, taken: false, events: [] };
+    const other = !!prev?.instance && !!instance && prev.instance !== instance;
+    if (other && body?.claim !== true) return { a, live, taken: true, events: [] };
+    const events = sanitizeEvents(body?.events, now);
+    if (other && now - prev!.lastSeen < LOST_MS) events.push({ t: "TAKEOVER", s: "LOW", at: now });
+    const g = applyGap(a, prev, exam, now, body?.away === true);
+    if (g.event) {
+      events.unshift(g.event);
+      tx.update(ref, JSON.parse(JSON.stringify(g.patch)));
+      a = { ...a, ...(g.patch as Partial<Full>) };
+    }
+    // Метрики: приращение не больше, чем прошло времени с прошлого сигнала.
+    const tele = (ts.data() || {}) as Partial<Telemetry>;
+    const q: Record<string, QuestionTrack> = { ...(tele.q || {}) };
+    const since = prev?.lastSeen ? now - prev.lastSeen + BEAT_MS : 60_000;
+    const tracked = applyTrackDelta(q, body?.track, new Set(a.sections.flatMap(s => s.questionIds)), since);
+    if (events.length || tracked) {
+      tx.set(teleRef(t, id), JSON.parse(JSON.stringify({ attemptId: id, examId: exam.id, ...(tracked ? { q } : {}), ...(events.length ? { events: mergeEvents(tele.events, events) } : {}), updatedAt: now })), { merge: true });
+    }
+    const n = (v: unknown, max: number) => Math.min(max, Math.max(0, Math.round(Number(v) || 0)));
+    const st = body?.at || {};
+    Object.assign(live, {
+      lastSeen: now, instance: instance || live.instance, app: app?.version || "", platform: app?.platform || "web",
+      qid: str(st.qid, 20) || live.qid, qNo: st.qNo === undefined ? live.qNo : n(st.qNo, 999), answered: st.answered === undefined ? live.answered : n(st.answered, 999), marked: st.marked === undefined ? live.marked : n(st.marked, 999),
+      battery: Number.isFinite(st.battery) ? n(st.battery, 100) : live.battery, charging: typeof st.charging === "boolean" ? st.charging : live.charging,
+      camera: ["on", "off", "none"].includes(st.camera) ? st.camera : live.camera,
+      counts: countEvents(events, live.counts), lastEvent: [...events].reverse().find(e => e.s !== "INFO") || live.lastEvent,
+      callAt: events.some(e => e.t === "CALL") ? now : live.callAt,
+    });
+    if (live.cmd && body?.ack === live.cmd.id) live.cmd = null;
+    tx.set(liveRef(t, id), JSON.parse(JSON.stringify(live)));
+    return { a, live, taken: false, events };
+  });
+  const loud = out.events.filter(e => e.t !== "LINK_LOST");
+  if (loud.some(e => e.t === "CALL") || topSeverity(loud) !== "INFO") {
+    await alertProctors(t, out.a, loud);
+    if (loud.some(e => e.t === "CALL" || e.s === "HIGH")) await bumpAttempt(t, out.a);
+  }
+  if (out.a.pause && out.events.some(e => e.t === "LINK_LOST")) await bumpAttempt(t, out.a);
+  return out;
+}
+const sessionView = (live: LiveDoc) => ({ cmd: live.cmd });
+
 /** Состояние работы по токену — для продолжения после перезагрузки. */
 router.post("/:code/state", async (req: any, res: any) => {
   try {
     const r = await resolve(String(req.params.code).toUpperCase());
     if ("error" in r) return fail(res, r.status, r.error);
-    let a = await byToken(r.exam.tenantId, str(req.body?.token, 80));
-    if (!a || a.examId !== r.exam.id) return fail(res, 404, "Работа не найдена", { reset: true });
-    if (a.status === "annulled") return fail(res, 410, "Работа аннулирована организатором", { reset: true });
-    a = (await finalizeIfExpired(r.exam.tenantId, r.exam, a)) as Full;
-    return res.json({ success: true, state: studentState(r.exam, a) });
+    const t = r.exam.tenantId;
+    let a = await byToken(t, str(req.body?.token, 80));
+    if (!a || a.examId !== r.exam.id) return lost(res, t, str(req.body?.token, 80));
+    if (a.status === "annulled") return fail(res, 410, "Работа аннулирована организатором", { code: "annulled" });
+    let taken = false, live: LiveDoc | null = null;
+    if (req.body?.instance && a.status === "in_progress") {
+      if (req.body?.claim === true && (await appMissing(r.exam, req, res))) return;
+      // Сначала обрыв, потом «время вышло»: вернувшийся ученик получает своё время обратно.
+      const x = await touch(t, r.exam, a.id, req.body, await appOf(req));
+      taken = x.taken; live = x.live; a = x.a;
+    }
+    a = (await finalizeIfExpired(t, r.exam, a)) as Full;
+    return res.json({ success: true, state: studentState(r.exam, a), taken, signal: await signalId(a.id), offline: await offlineProof(a.id), ...(live ? sessionView(live) : {}) });
   } catch (e: any) { return oops(res, e); }
 });
 
-/** Ответы текущего раздела: { token, answers: { id: значение } } — пачкой. */
+/** Сигнал раз в 10 секунд (и сразу — при нарушении). Короткий ответ; что-то изменилось — страница сама спросит /state. */
+router.post("/:code/beat", async (req: any, res: any) => {
+  try {
+    const r = await resolve(String(req.params.code).toUpperCase());
+    if ("error" in r) return fail(res, r.status, r.error);
+    const t = r.exam.tenantId;
+    const a0 = await byToken(t, str(req.body?.token, 80));
+    if (!a0 || a0.examId !== r.exam.id) return lost(res, t, str(req.body?.token, 80));
+    if (a0.status !== "in_progress") return res.json({ success: true, status: a0.status, serverNow: Date.now() });
+    const x = await touch(t, r.exam, a0.id, req.body, await appOf(req));
+    const cur = x.a.sections[x.a.current];
+    return res.json({
+      success: true, status: x.a.status, taken: x.taken, sectionId: cur?.id || null, deadline: cur?.deadline || null,
+      pause: x.a.pause ? { reason: x.a.pause.reason, hold: !!x.a.pause.hold } : null, serverNow: Date.now(), ...(x.taken ? {} : sessionView(x.live)),
+    });
+  } catch (e: any) { return oops(res, e); }
+});
+
+/** Продолжить работу на этом компьютере по одноразовому коду проктора. Прежний компьютер теряет доступ. */
+router.post("/transfer", async (req: any, res: any) => {
+  try {
+    const key = `tr:${req.ip}`;
+    const wait = blocked(key, 30);
+    if (wait) return fail(res, 429, `Слишком много попыток. Попробуйте через ${wait} мин.`);
+    const code = normalizeCode(req.body?.code);
+    const c = code.length === TRANSFER_LEN ? await redeemCode("transfer", "", code) : null;
+    if (!c?.attemptId || !c.examCode) { fail1(key); return fail(res, 404, "Код переноса не подошёл — попросите у проктора новый"); }
+    const ref = col(c.tenantId, "exam_attempts").doc(c.attemptId);
+    const token = randomBytes(24).toString("base64url");
+    const a = await db().runTransaction(async tx => {
+      const x = (await tx.get(ref)).data() as Full | undefined;
+      if (!x || x.status !== "in_progress") return null;
+      tx.update(ref, { token, movedTokens: admin.firestore.FieldValue.arrayUnion(x.token) });
+      tx.set(liveRef(c.tenantId, c.attemptId!), { instance: "" }, { merge: true });
+      return x;
+    });
+    if (!a) return fail(res, 409, "Работа уже сдана");
+    await addEvents(c.tenantId, c.attemptId, a.examId, [{ t: "TRANSFER", s: "INFO", at: Date.now(), d: `код выдал(а): ${c.name}` }]);
+    await bumpAttempt(c.tenantId, { ...a, id: c.attemptId });
+    return res.json({ success: true, examCode: c.examCode, token, shortId: a.shortId });
+  } catch (e: any) { return oops(res, e); }
+});
+
+/** Ответы текущего раздела: { token, answers: { id: значение } } — пачкой. Каждое изменение попадает в историю ответа. */
 router.post("/:code/answer", async (req: any, res: any) => {
   try {
     const r = await resolve(String(req.params.code).toUpperCase());
@@ -504,23 +659,50 @@ router.post("/:code/answer", async (req: any, res: any) => {
     const t = r.exam.tenantId;
     const token = str(req.body?.token, 80);
     const ref0 = await byToken(t, token);
-    if (!ref0 || ref0.examId !== r.exam.id) return fail(res, 404, "Работа не найдена", { reset: true });
+    if (!ref0 || ref0.examId !== r.exam.id) return lost(res, t, token);
     const ref = col(t, "exam_attempts").doc(ref0.id);
+    const instance = str(req.body?.instance, 40);
     const out = await db().runTransaction(async tx => {
-      const s = await tx.get(ref); const a = s.data() as Full;
+      const [s, ls, ts] = await tx.getAll(ref, liveRef(t, ref0.id), teleRef(t, ref0.id));
+      let a = { ...(s.data() as Full), id: ref0.id };
+      const now = Date.now();
       if (a.status !== "in_progress") return { status: 409, error: "Работа уже сдана" };
+      const live = ls.data() as LiveDoc | undefined;
+      const answers = Object.fromEntries(Object.entries(req.body?.answers || {}).slice(0, 500).map(([k, v]) => [k, String(v ?? "").slice(0, 2000)]));
+      // Работа открыта в другом окне: ответы этого не смешиваем, но и не теряем — уходят в копию.
+      if (live?.instance && instance && live.instance !== instance) return { status: 409, error: "Работа открыта в другом окне", code: "taken", stray: { a, answers } };
+      // Связь вернулась вместе с ответами: сначала возвращаем время, иначе они «опоздали» бы.
+      const events: SessionEvent[] = [];
+      const patch: Record<string, unknown> = {};
+      const g = applyGap(a, live, r.exam, now, false);
+      if (g.event) { events.push(g.event); Object.assign(patch, JSON.parse(JSON.stringify(g.patch))); a = { ...a, ...(g.patch as Partial<Full>) }; }
       const cur = a.sections[a.current];
-      if (cur.deadline && Date.now() > cur.deadline + GRACE_MS) return { status: 409, error: "Время раздела вышло" };
+      if (!a.pause && cur.deadline && now > cur.deadline + GRACE_MS) return { status: 409, error: "Время раздела вышло" };
+      const p = a.pause as AttemptPause | null | undefined;
+      if (p && p.reason !== "link" && now - p.at > 30_000) events.push({ t: "LATE_ANSWER", s: "MEDIUM", at: now });
       const allowed = new Set(cur.questionIds);
-      const patch: Record<string, string> = {};
-      for (const [qid, v] of Object.entries(req.body?.answers || {})) {
+      const q: Record<string, QuestionTrack> = {};
+      const old = (ts.data() as Telemetry | undefined);
+      let saved = 0;
+      for (const [qid, v] of Object.entries(answers)) {
         if (!allowed.has(qid)) continue;
-        patch[`answers.${qid}`] = String(v ?? "").slice(0, 2000);
+        patch[`answers.${qid}`] = v; saved++;
+        if (String(a.answers?.[qid] ?? "") === v) continue;
+        const track: QuestionTrack = { ...emptyTrack(), ...(old?.q?.[qid] || {}) }; track.ch = [...(track.ch || [])];
+        pushChange(track, v, !!v.trim() && isAnswerCorrect(v, a.questions[qid]?.answer), now);
+        q[qid] = track;
       }
+      const due = saved > 0 && now - Number(live?.backupAt || 0) > BACKUP_MS;
       if (Object.keys(patch).length) tx.update(ref, patch);
-      return { saved: Object.keys(patch).length };
+      if (live && (due || g.event)) tx.update(ls.ref, { ...(due ? { backupAt: now } : {}), ...(g.event ? { lastSeen: now } : {}) });
+      if (Object.keys(q).length || events.length) tx.set(teleRef(t, a.id), JSON.parse(JSON.stringify({ attemptId: a.id, examId: a.examId, ...(Object.keys(q).length ? { q } : {}), ...(events.length ? { events: mergeEvents(old?.events, events) } : {}), updatedAt: now })), { merge: true });
+      return { saved, copy: due ? { ...a, answers: { ...a.answers, ...Object.fromEntries(Object.entries(answers).filter(([k]) => allowed.has(k))) } } : null };
     });
-    if ("error" in out) return fail(res, out.status as number, out.error as string);
+    if ("error" in out) {
+      if (out.stray) await backupAttempt(t, out.stray.a, "Ответы из другого окна", "", { ...out.stray.a.answers, ...out.stray.answers });
+      return fail(res, out.status as number, out.error as string, out.code ? { code: out.code } : {});
+    }
+    if (out.copy) await backupAttempt(t, out.copy, "Автоматически");
     return res.json({ success: true, saved: out.saved, serverNow: Date.now() });
   } catch (e: any) { return oops(res, e); }
 });
@@ -532,11 +714,20 @@ router.post("/:code/finish-section", async (req: any, res: any) => {
     if ("error" in r) return fail(res, r.status, r.error);
     const t = r.exam.tenantId;
     let a = await byToken(t, str(req.body?.token, 80));
-    if (!a || a.examId !== r.exam.id) return fail(res, 404, "Работа не найдена", { reset: true });
+    if (!a || a.examId !== r.exam.id) return lost(res, t, str(req.body?.token, 80));
     // Сначала досдаём просроченное: вернувшись через час, ученик не должен
     // получить свежий таймер на следующий раздел.
     a = (await finalizeIfExpired(t, r.exam, a)) as Full;
     if (a.status !== "in_progress") return res.json({ success: true, state: studentState(r.exam, a) });
+    // «Время вышло» решает сервер: компьютер мог спать или быть без связи, и время ученику вернулось.
+    if (req.body?.auto === true && req.body?.instance) {
+      const x = await touch(t, r.exam, a.id, { instance: req.body.instance }, await appOf(req));
+      a = x.a;
+      if (a.status !== "in_progress" || x.taken) return res.json({ success: true, state: studentState(r.exam, a) });
+      const dl = a.sections[a.current]?.deadline;
+      if (!a.pause && dl && dl > Date.now() + 2000) return res.json({ success: true, state: studentState(r.exam, a) });
+    }
+    if (a.pause) return fail(res, 409, "Тест на паузе", { code: "paused" });
     if (req.body?.sectionId && a.sections[a.current]?.id !== req.body.sectionId) {
       return res.json({ success: true, state: studentState(r.exam, a) }); // повторное нажатие — раздел уже сдан
     }
@@ -552,19 +743,27 @@ router.post("/:code/begin", async (req: any, res: any) => {
     if ("error" in r) return fail(res, r.status, r.error);
     const t = r.exam.tenantId;
     const a0 = await byToken(t, str(req.body?.token, 80));
-    if (!a0 || a0.examId !== r.exam.id) return fail(res, 404, "Работа не найдена", { reset: true });
+    if (!a0 || a0.examId !== r.exam.id) return lost(res, t, str(req.body?.token, 80));
+    if (await appMissing(r.exam, req, res)) return;
     const ref = col(t, "exam_attempts").doc(a0.id);
+    let begun = false;
     const a = await db().runTransaction(async tx => {
       const a1 = { ...((await tx.get(ref)).data() as Full), id: a0.id };
       const cur = a1.sections[a1.current];
       if (a1.status === "in_progress" && cur && !cur.deadline) {
         const now = Date.now();
         const sections = a1.sections.map((x, i) => (i === a1.current ? { ...x, startedAt: now, deadline: now + x.minutes * 60_000 } : x));
-        tx.update(ref, { sections });
+        tx.update(ref, { sections }); begun = true;
         return { ...a1, sections };
       }
       return a1;
     });
+    if (begun && req.body?.instance) {
+      // Отсчёт обрывов — с этой минуты: вводные экраны временем теста не считаются.
+      await liveRef(t, a.id).set({ ...((await liveRef(t, a.id).get()).exists ? {} : emptyLive(a.examId)), lastSeen: Date.now() }, { merge: true });
+      await addEvents(t, a.id, a.examId, [{ t: "BEGIN", s: "INFO", at: Date.now() }]);
+      await bumpAttempt(t, a);
+    }
     return res.json({ success: true, state: studentState(r.exam, a) });
   } catch (e: any) { return oops(res, e); }
 });

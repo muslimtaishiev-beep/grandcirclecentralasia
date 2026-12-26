@@ -52,7 +52,7 @@ router.put("/:t/prefs", requireFirebaseAuth, async (req: any, res: any) => {
     const raw = sanitizePrefs(req.body?.prefs);
     // Храним только отличия от умолчаний и только доступные этому сотруднику действия.
     const prefs = Object.fromEntries(Object.entries(raw).filter(([k, v]) => keys.has(k) && v !== wantsEvent(null, k)));
-    await db().collection(PREFS).doc(prefsId(x.t, x.c.uid)).set({ tenantId: x.t, uid: x.c.uid, prefs, updatedAt: Date.now() });
+    await db().collection(PREFS).doc(prefsId(x.t, x.c.uid)).set({ tenantId: x.t, uid: x.c.uid, prefs, updatedAt: Date.now() }, { mergeFields: ["tenantId", "uid", "prefs", "updatedAt"] });
     return res.json({ success: true });
   } catch (e) { console.error("[notify] save prefs:", e); return fail(res, 500, "Не удалось сохранить"); }
 });

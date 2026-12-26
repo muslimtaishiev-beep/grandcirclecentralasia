@@ -1,4 +1,6 @@
 import { DECISION_LABEL, REG_PRESETS, examAnalytics, partResults, type Attempt, type Exam } from "../../../shared/examRun";
+import { ATTENTION_LABEL } from "../../../shared/examSecurity";
+import type { Insights } from "../../../shared/examTelemetry";
 
 /**
  * Результаты экзамена в Excel: строка на ученика, матрица ответов,
@@ -9,7 +11,7 @@ type Cell = string | number | null;
 const STATUS: Record<Attempt["status"], string> = { in_progress: "Сдаёт", finished: "Сдано", annulled: "Аннулировано" };
 const dt = (ms?: number | null) => (ms ? new Date(ms).toLocaleString("ru-RU") : "");
 
-export async function exportExamXlsx(exam: Exam, attempts: Attempt[]) {
+export async function exportExamXlsx(exam: Exam, attempts: Attempt[], ins?: Insights | null) {
   const { default: ExcelJS } = await import("exceljs");
   const wb = new ExcelJS.Workbook();
   const add = (name: string, head: string[], rows: Cell[][], widths: number[] = []) => {
@@ -69,6 +71,18 @@ export async function exportExamXlsx(exam: Exam, attempts: Attempt[]) {
     an.questions.map(q => [q.qid, exam.sections.find(x => x.id === q.sectionId)?.title || "", q.topic, q.asked, q.correct, q.percent, q.wrong.map(w => `${w.answer} (${w.count})`).join("; ")]),
     [12, 18, 30, 10, 8, 10, 60]);
   add("Темы", ["Тема", "Ответов", "Средний %"], an.topics.map(t => [t.topic, t.asked, t.avgPercent]), [40, 10, 12]);
+
+  // Время и сравнение работ — только если программа ученика их записала.
+  if (ins?.tracked) {
+    const sec = (ms: number) => (ms > 0 ? Math.round(ms / 1000) : null), min = (ms: number) => (ms > 0 ? Math.round(ms / 6000) / 10 : null);
+    add("Время по вопросам", ["Вопрос", "Медиана, с", "Верно ответившие, с", "Неверно ответившие, с", "Меняли ответ", "На неверный", "На верный", "Отличает сильных (−1…1)"],
+      ins.questions.map(q => [q.qid, sec(q.medianMs), sec(q.correctMs), sec(q.wrongMs), q.changed, q.rw, q.wr, q.discrimination]), [14, 14, 20, 22, 14, 14, 12, 24]);
+    add("Ученик и вопрос, с", ["ФИО", s.registration.levelLabel, ...qids], ins.people.map(p => [p.name, p.level, ...qids.map(q => sec(p.q[q]?.ms || 0))]), [28, 10, ...qids.map(() => 12)]);
+    add("Внимание", ["ФИО", s.registration.levelLabel, "%", "Внимание", "Причины", "Серьёзных", "Средних", "Мелких", "Чистое время, мин", "Вне окна, мин", "Без связи, мин"],
+      ins.people.map(p => [p.name, p.level, p.percent, ATTENTION_LABEL[p.attention.level], p.attention.reasons.map(r => r.text).join("; "), p.counts.HIGH, p.counts.MEDIUM, p.counts.LOW, min(p.activeMs), min(p.awayMs), min(p.lostMs)]), [28, 10, 8, 12, 60, 11, 10, 10, 18, 15, 15]);
+    if (ins.pairs.length) add("Похожие работы", ["Ученик", "Ученик 2", "Одинаковых ошибок", "Оба ошиблись", "Почти одновременно", "Сходство", "Вопросы"],
+      ins.pairs.map(p => [p.aName, p.bName, p.same, p.bothWrong, p.near, ATTENTION_LABEL[p.level], p.questions.join(", ")]), [28, 28, 18, 14, 20, 12, 50]);
+  }
 
   const buf = await wb.xlsx.writeBuffer();
   const url = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));

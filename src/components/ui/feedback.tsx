@@ -68,7 +68,8 @@ function ConfirmHost() {
   };
   if (!cur) return null;
   return (
-    <Modal title={cur.title} onClose={() => done(false)}>
+    // Подтверждение — выше боковых панелей и окон, из которых его спросили.
+    <div className="relative z-[70]"><Modal title={cur.title} onClose={() => done(false)}>
       <div className="space-y-5">
         {cur.message && (
           <div className="flex gap-3 text-sm text-[var(--text-main)]">
@@ -81,7 +82,7 @@ function ConfirmHost() {
           <Button variant={cur.danger ? "danger" : "primary"} autoFocus onClick={() => done(true)}>{cur.confirmLabel || (cur.danger ? "Удалить" : "Подтвердить")}</Button>
         </div>
       </div>
-    </Modal>
+    </Modal></div>
   );
 }
 

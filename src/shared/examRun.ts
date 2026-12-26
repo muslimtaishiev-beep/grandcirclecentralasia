@@ -11,6 +11,7 @@
  */
 import { isAnswerCorrect } from "../lib/scoringEngine.js";
 import type { BankQuestion, Difficulty, QuestionType } from "./exams.js";
+import { NORMAL_SECURITY, sanitizeSecurity, type AttemptPause, type ExamSecurity } from "./examSecurity.js";
 
 // ── Конструктор ─────────────────────────────────────────────────────────
 
@@ -175,6 +176,8 @@ export interface ExamSettings {
    * число правильных по разделам (из «заданий» раздела). Онлайн не открывается.
    */
   paper?: boolean;
+  /** Ограничения на время теста и пауза при обрыве связи. Нет — экзамен сохранён до появления настройки. */
+  security?: ExamSecurity;
 }
 
 export type ExamStatus = "draft" | "open" | "closed";
@@ -221,6 +224,7 @@ export const DEFAULT_SETTINGS: ExamSettings = {
   display: { layout: "paged" },
   admission: { referralOnly: false, grades: [], stages: [], levels: { mid: 50, high: 77 }, candidateForm: false },
   paper: false,
+  security: NORMAL_SECURITY,
 };
 
 const num = (v: unknown, min: number, max: number, def: number) => {
@@ -353,6 +357,7 @@ export function sanitizeSettings(raw: any): ExamSettings {
       referralEmail: tplId(r.admission?.referralEmail),
     },
     paper: b(r.paper, false),
+    security: sanitizeSecurity(r.security),
   };
 }
 
@@ -634,6 +639,11 @@ export interface Attempt {
   /** Вошёл по направлению: карточка поступающего и её номер. */
   applicantId?: string;
   refNo?: number | null;
+  /** Таймер стоит: обрыв связи, пауза проктора или экстренная остановка. */
+  pause?: AttemptPause | null;
+  /** Обрывы связи за работу: сколько раз и сколько всего, мс. */
+  drops?: number;
+  lostMs?: number;
 }
 
 /** Список работ без тяжёлых полей — для таблиц. */

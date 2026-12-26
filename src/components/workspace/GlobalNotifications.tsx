@@ -6,6 +6,7 @@ import { useNotifications, type AppNotification } from '../../lib/useNotificatio
 import { useAuth } from '../../contexts/AuthContext';
 import { useOutletContext, useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
+import { beep, proctorSound } from '../../lib/proctorSound';
 import { clientTypeEvent } from '../../shared/notifyEvents';
 import { loadNotifyPrefs } from '../../pages/workspace/profile/NotifySettings';
 
@@ -62,7 +63,10 @@ export default function GlobalNotifications({ tenant }: { tenant?: { id: string 
     if (!fresh.length) return;
     setToasts(t => [...fresh, ...t.filter(x => !fresh.some(f => f.id === x.id))].slice(0, 3));
     // Вкладка в фоне — окно уведомления системы (если разрешено в профиле → «На рабочий стол»).
-    if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    // Нарушение на экзамене — и когда окно кабинета видно, но проктор работает в другой программе.
+    const alerts = fresh.filter(n => n.severity);
+    if (alerts.length && proctorSound()) beep();
+    if ((document.hidden || (alerts.length > 0 && !document.hasFocus())) && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       fresh.slice(0, 3).forEach(n => {
         try {
           const w = new Notification(n.title, { body: n.body, tag: n.id, icon: '/favicon.ico' });

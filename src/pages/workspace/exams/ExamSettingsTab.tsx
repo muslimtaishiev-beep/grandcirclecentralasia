@@ -8,6 +8,8 @@ import type { Api, DisciplineRow, SetRow } from "./examApi";
 import QuestionPicker from "./QuestionPicker";
 import GradePartsEditor from "./GradePartsEditor";
 import AdmissionGate from "./AdmissionGate";
+import SecuritySettings from "./SecuritySettings";
+import { securityOf } from "../../../shared/examSecurity";
 import CandidateDecisionsEditor from "./CandidateDecisionsEditor";
 import EmailTemplateSelect from "../../../components/workspace/EmailTemplateSelect";
 import { rpApi, type PageRow } from "../resultPages/resultPagesApi";
@@ -306,6 +308,11 @@ export default function ExamSettingsTab({ exam, api, bankApi, canEdit, onSaved, 
             </div>
           )}
         </section>
+
+        {!st.paper && <section className={`${card} p-4 space-y-3 lg:col-span-2`}>
+          <h3 className="font-bold text-[var(--text-main)]">Ограничения</h3>
+          <SecuritySettings value={securityOf(st)} onChange={security => setSt(x => ({ ...x, security }))} />
+        </section>}
 
         <section className={`${card} p-4 space-y-3 lg:col-span-2`}>
           <h3 className="font-bold text-[var(--text-main)]">Оценка</h3>

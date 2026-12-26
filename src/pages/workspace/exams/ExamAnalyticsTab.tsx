@@ -1,18 +1,29 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { examAnalytics, partResults, type Attempt, type Exam } from "../../../shared/examRun";
-import { card, input, label } from "../journals/components/ui";
+import { card, input } from "../journals/components/ui";
+import { Tabs, useUrlTab } from "../../../components/ui";
+import type { Insights } from "../../../shared/examTelemetry";
 import type { Api } from "./examApi";
+import { AttentionList, PeopleView, QuestionsView, SimilarList } from "./ExamInsights";
 
 /**
  * Аналитика экзамена — всё, что было в аналитике среза, но для любого
  * экзамена: успеваемость, распределение, разделы, темы, вопросы, риски.
+ * Три вида: класс, вопросы, ученики; время и сравнение работ считает сервер.
  */
-export default function ExamAnalyticsTab({ exam, api, onOpen }: { exam: Exam; api: Api; onOpen?: (id: string) => void }) {
+export default function ExamAnalyticsTab({ exam, api, onOpen, canReview }: { exam: Exam; api: Api; onOpen?: (id: string) => void; canReview?: boolean }) {
   const [attempts, setAttempts] = useState<Attempt[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState("");
-  const [qLimit, setQLimit] = useState(15);
+  const [seg, setSeg] = useUrlTab<"class" | "questions" | "people">("view", ["class", "questions", "people"], "class");
+  const [ins, setIns] = useState<Insights | null>(null);
+  useEffect(() => {
+    if (!canReview) return;
+    let on = true;
+    api(`/exams/${exam.id}/insights${level ? `?level=${encodeURIComponent(level)}` : ""}`).then(j => { if (on) setIns(j.insights); }).catch(() => {});
+    return () => { on = false; };
+  }, [api, exam.id, level, canReview]);
   useEffect(() => { api(`/exams/${exam.id}/attempts?full=1`).then(j => setAttempts(j.attempts)).catch(e => setError(e.message)); }, [api, exam.id]);
 
   const levels = useMemo(() => [...new Set((attempts || []).map(a => a.student.level).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru", { numeric: true })), [attempts]);
@@ -41,11 +52,13 @@ export default function ExamAnalyticsTab({ exam, api, onOpen }: { exam: Exam; ap
 
   return (
     <div className="space-y-4">
-      {levels.length > 1 && (
-        <div className="max-w-xs"><span className={label}>{s.registration.levelLabel}</span>
-          <select className={input} value={level} onChange={e => setLevel(e.target.value)}><option value="">Все</option>{levels.map(l => <option key={l} value={l}>{l}</option>)}</select>
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div className="flex-1 min-w-[260px]"><Tabs tabs={[{ id: "class", label: "Класс" }, { id: "questions", label: "Вопросы" }, ...(ins ? [{ id: "people", label: "Ученики" }] : [])]} value={seg} onChange={v => setSeg(v as typeof seg)} /></div>
+        {levels.length > 1 && <select aria-label={s.registration.levelLabel} className={`${input} !w-auto`} value={level} onChange={e => setLevel(e.target.value)}><option value="">{s.registration.levelLabel}: все</option>{levels.map(l => <option key={l} value={l}>{l}</option>)}</select>}
+      </div>
+      {seg === "questions" && <QuestionsView stats={an.questions} ins={ins} sections={Object.fromEntries(exam.sections.map(x => [x.id, x.title]))} api={api} attempts={attempts!} />}
+      {seg === "people" && ins && <PeopleView ins={ins} attempts={attempts!} api={api} canReview={!!canReview} onOpen={onOpen} levelLabel={s.registration.levelLabel} />}
+      {seg === "class" && <>
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <Tile t="Сдали" v={an.finished} sub={an.inProgress ? `ещё сдают: ${an.inProgress}` : ""} />
         {partStats.map(x => <Tile key={x.p.id} t={x.p.title} v={`${x.avg}%`} sub="средний процент" />)}
@@ -79,29 +92,18 @@ export default function ExamAnalyticsTab({ exam, api, onOpen }: { exam: Exam; ap
         </Panel>
       </div>
 
-      <Panel title="Вопросы — самые трудные сверху">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[640px]">
-            <thead className="text-[11px] uppercase font-mono text-[var(--text-muted)]"><tr><th className="py-2 text-left">Вопрос</th><th className="py-2 text-left">Тема</th><th className="py-2 text-right">Верно</th><th className="py-2 pl-4 text-left">Частые неверные ответы</th></tr></thead>
-            <tbody>
-              {an.questions.slice(0, qLimit).map(q => (
-                <tr key={q.qid} className="border-t border-[var(--border-color)]">
-                  <td className="py-2 font-mono text-xs">{q.qid}</td>
-                  <td className="py-2 text-[var(--text-muted)] text-xs">{q.topic}</td>
-                  <td className={`py-2 text-right tabular-nums font-semibold ${q.percent < 30 ? "text-rose-600" : q.percent < 60 ? "text-amber-700" : "text-[var(--text-main)]"}`}>{q.percent}% <span className="text-[11px] font-normal text-[var(--text-muted)]">({q.correct}/{q.asked})</span></td>
-                  <td className="py-2 pl-4 text-xs text-[var(--text-muted)]">{q.wrong.map(w => `«${w.answer.slice(0, 40)}» ×${w.count}`).join(", ")}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {ins && (ins.pairs.length > 0 || ins.people.some(x => x.attention.level !== "low")) && (
+        <div className="grid lg:grid-cols-2 gap-4">
+          <Panel title="Внимание"><AttentionList ins={ins} onOpen={id => onOpen?.(id)} /></Panel>
+          <Panel title="Похожие работы"><SimilarList ins={ins} onOpen={id => onOpen?.(id)} /></Panel>
         </div>
-        {an.questions.length > qLimit && <button className="mt-2 text-xs text-[var(--accent)] hover:underline" onClick={() => setQLimit(n => n + 50)}>Показать ещё</button>}
-      </Panel>
+      )}
 
       <div className="grid lg:grid-cols-2 gap-4">
         <Panel title="Лучшие">{an.top.map((x, i) => <Person key={x.id} n={i + 1} name={x.name} right={`${x.percent}%`} onClick={() => onOpen?.(x.id)} />)}</Panel>
-        <Panel title="Требуют внимания">{an.risk.length ? an.risk.map((x, i) => <Person key={x.id} n={i + 1} name={x.name} right={`${x.percent}%`} sub={x.reason} onClick={() => onOpen?.(x.id)} />) : <p className="text-sm text-[var(--text-muted)]">Нет</p>}</Panel>
+        <Panel title="Слабые результаты и нарушения">{an.risk.length ? an.risk.map((x, i) => <Person key={x.id} n={i + 1} name={x.name} right={`${x.percent}%`} sub={x.reason} onClick={() => onOpen?.(x.id)} />) : <p className="text-sm text-[var(--text-muted)]">Нет</p>}</Panel>
       </div>
+      </>}
     </div>
   );
 }

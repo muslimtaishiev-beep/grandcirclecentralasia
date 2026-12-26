@@ -1,0 +1,56 @@
+/* Экран экзамена: строгий вид, цвета и размер текста выбирает ученик («Вид»). */
+.ex {
+  --ex-bg: #ffffff; --ex-ink: #1a1c20; --ex-muted: #59616d; --ex-line: #d3d8df; --ex-soft: #f4f6f9;
+  --ex-accent: #1f3a68; --ex-on-accent: #ffffff; --ex-accent-soft: #e9eef6; --ex-warn: #9a1f1f; --ex-size: 17px;
+  --q-ink: var(--ex-ink); --q-muted: var(--ex-muted); --q-line: var(--ex-line); --q-soft: var(--ex-soft); --q-bg: var(--ex-bg);
+  --q-accent: var(--ex-accent); --q-on-accent: var(--ex-on-accent); --q-accent-soft: var(--ex-accent-soft);
+  /* Общие компоненты кабинета (анкета) внутри этой страницы — в тех же цветах. */
+  --bg-app: var(--ex-bg); --bg-surface: var(--ex-bg); --bg-surface-hover: var(--ex-soft); --border-color: var(--ex-line);
+  --text-main: var(--ex-ink); --text-muted: var(--ex-muted); --accent: var(--ex-accent); --accent-hover: var(--ex-accent);
+  background: var(--ex-bg); color: var(--ex-ink); min-height: 100dvh;
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 15px; line-height: 1.5;
+}
+.ex[data-colors="dark"] { --ex-bg: #0e0f11; --ex-ink: #f1f2f4; --ex-muted: #a9b0ba; --ex-line: #3a3f47; --ex-soft: #191b1f; --ex-accent: #a9c0ea; --ex-on-accent: #0e0f11; --ex-accent-soft: #1f2734; --ex-warn: #ff9d94; color-scheme: dark; }
+.ex[data-colors="yellow"] { --ex-bg: #000000; --ex-ink: #ffe95c; --ex-muted: #d8c44a; --ex-line: #6b6020; --ex-soft: #141204; --ex-accent: #ffe95c; --ex-on-accent: #000000; --ex-accent-soft: #2a2508; --ex-warn: #ffb199; color-scheme: dark; }
+.ex[data-colors="cream"] { --ex-bg: #fbf4e2; --ex-ink: #2a251b; --ex-muted: #665d49; --ex-line: #ddd0b0; --ex-soft: #f4ead0; --ex-accent: #1f3a68; --ex-on-accent: #ffffff; --ex-accent-soft: #e8e2d0; }
+.ex[data-size="1"] { --ex-size: 15px; } .ex[data-size="2"] { --ex-size: 17px; } .ex[data-size="3"] { --ex-size: 20px; } .ex[data-size="4"] { --ex-size: 24px; }
+
+.ex-text { font-size: var(--ex-size); line-height: 1.6; }
+.ex[data-font="serif"] .ex-text { font-family: Georgia, "Times New Roman", "PT Serif", serif; }
+.ex h1 { font-size: 24px; line-height: 1.25; font-weight: 600; }
+.ex h2 { font-size: 18px; line-height: 1.35; font-weight: 600; }
+.ex-muted { color: var(--ex-muted); }
+.ex-warn { color: var(--ex-warn); }
+.ex-num { font-variant-numeric: tabular-nums; }
+
+.ex-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 18px; border: 1px solid var(--ex-line); border-radius: 4px; background: var(--ex-bg); color: var(--ex-ink); font-weight: 500; font-size: 15px; cursor: pointer; }
+.ex-btn:hover:not(:disabled) { border-color: var(--ex-accent); }
+.ex-btn:disabled { opacity: .45; cursor: default; }
+.ex-btn.primary { background: var(--ex-accent); border-color: var(--ex-accent); color: var(--ex-on-accent); }
+.ex-btn.primary:hover:not(:disabled) { filter: brightness(1.12); }
+.ex-btn.danger { border-color: var(--ex-warn); color: var(--ex-warn); }
+.ex-btn.small { min-height: 34px; padding: 0 12px; font-size: 14px; }
+.ex-btn[aria-pressed="true"] { border-color: var(--ex-accent); background: var(--ex-accent-soft); }
+.ex-link { color: var(--ex-accent); text-decoration: underline; text-underline-offset: 3px; background: none; border: 0; padding: 0; cursor: pointer; }
+.ex :focus-visible { outline: 2px solid var(--ex-accent); outline-offset: 2px; }
+.ex-input { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--ex-line); border-radius: 4px; background: var(--ex-bg); color: var(--ex-ink); font-size: 16px; }
+.ex-input:focus { border-color: var(--ex-accent); outline: none; box-shadow: inset 0 0 0 1px var(--ex-accent); }
+.ex-table { width: 100%; border-collapse: collapse; }
+.ex-table th, .ex-table td { text-align: left; padding: 10px 0; border-bottom: 1px solid var(--ex-line); vertical-align: top; }
+.ex-table th { font-weight: 500; color: var(--ex-muted); font-size: 14px; padding-right: 16px; }
+.ex-table td:last-child { text-align: right; }
+
+.ex-veil { position: fixed; inset: 0; z-index: 60; background: var(--ex-bg); display: grid; place-items: center; padding: 24px; overflow: auto; }
+.ex-dim { position: fixed; inset: 0; z-index: 70; background: rgb(0 0 0 / .45); display: grid; place-items: center; padding: 16px; overflow: auto; }
+.ex-dialog { width: 100%; max-width: 460px; background: var(--ex-bg); color: var(--ex-ink); border: 1px solid var(--ex-line); border-radius: 6px; padding: 24px; }
+.ex-side { position: fixed; top: 0; right: 0; bottom: 0; z-index: 65; width: min(340px, 100vw); background: var(--ex-bg); border-left: 1px solid var(--ex-line); padding: 20px; overflow: auto; }
+.ex-locked { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.ex-locked input, .ex-locked textarea { -webkit-user-select: text; user-select: text; }
+@media print { .ex-locked { display: none !important; } }
+
+/* Вопрос (QuestionFactory): цвета берёт с экрана экзамена, в кабинете — свои по умолчанию. */
+.qf {
+  --qi: var(--q-ink, #1a1c20); --qm: var(--q-muted, #59616d); --ql: var(--q-line, #d3d8df); --qs: var(--q-soft, #f4f6f9);
+  --qb: var(--q-bg, #ffffff); --qa: var(--q-accent, #1f3a68); --qo: var(--q-on-accent, #ffffff); --qas: var(--q-accent-soft, #e9eef6);
+  background: var(--qb); color: var(--qi);
+}

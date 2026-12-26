@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Bell, BellRing, Loader2, MonitorSmartphone } from "lucide-react";
 import { auth } from "../../../lib/firebase";
 import { btn, card } from "../journals/components/ui";
+import { useExamApi } from "../exams/examApi";
+import { AlertSettings } from "../exams/proctorTools";
 import { TelegramIcon } from "../../../components/workspace/TelegramIcon";
 
 /**
@@ -36,6 +38,7 @@ export default function NotifySettings({ tenantId }: { tenantId: string }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [test, setTest] = useState<"idle" | "busy" | "ok">("idle");
   const [desk, setDesk] = useState(desktopState());
+  const examApi = useExamApi(tenantId, "exam-admin");
 
   const load = useCallback(async () => { try { setD(await call(tenantId, "/prefs")); setError(null); } catch (e: any) { setError(e.message); } }, [tenantId]);
   useEffect(() => { void load(); }, [load]);
@@ -84,6 +87,7 @@ export default function NotifySettings({ tenantId }: { tenantId: string }) {
                       {saving === e.key && <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)]" />}
                       <Switch on={e.on} onChange={v => void toggle(e.key, v)} label={e.label} />
                     </label>
+                    {e.key === "exam.proctoring" && e.on && <div className="pb-3"><AlertSettings api={examApi} inProfile /></div>}
                   </li>
                 ))}
               </ul>
