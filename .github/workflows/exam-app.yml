@@ -11,8 +11,8 @@ jobs:
     defaults: { run: { working-directory: desktop } }
     env: { EXAM_APP_TEST: "1", EXAM_APP_ORIGIN: "http://127.0.0.1:4173" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
@@ -35,5 +35,5 @@ jobs:
         run: node test/run.mjs "$EXE"
         shell: bash
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with: { name: windows-check, path: "desktop/*.png\ndesktop/test/result.txt", retention-days: 7 }

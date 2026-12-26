@@ -58,7 +58,7 @@ try {
   r = await js(`return await examApp.openExternal(location.origin).then(()=>"открыла",e=>"отказ")`); t("браузер не открыть", r.v === "отказ", r);
   if (win) {
     shot("lock"); for (const [name, ...vk] of [["Win", 0x5b], ["Alt+Tab", 0x12, 0x09], ["Alt+F4", 0x12, 0x73], ["Ctrl+Esc", 0x11, 0x1b]]) { keys(...vk); t(`клавиши ${name} не проходят`, !!(await until(m => m.k === "event" && m.v.t === "KEY_BLOCKED" && m.v.d === name, 4000))); }
-    execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name K -Namespace S -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; $z=[System.UIntPtr]::Zero; foreach($k in 17,16,18,80){[S.K]::keybd_event($k,0,0,$z)}; Start-Sleep -Milliseconds 2600; foreach($k in 80,18,16,17){[S.K]::keybd_event($k,0,2,$z)}`]);
+    execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name K -Namespace S -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; $z=[System.UIntPtr]::Zero; $m=@{17=0x1D;16=0x2A;18=0x38;80=0x19}; foreach($k in 17,16,18,80){[S.K]::keybd_event($k,$m[$k],0,$z)}; Start-Sleep -Milliseconds 2800; foreach($k in 80,18,16,17){[S.K]::keybd_event($k,$m[$k],2,$z)}`]);
     t("экстренное сочетание проктора", !!(await until(m => m.k === "emergency", 5000)));
     r = await js(`return document.hasFocus()`); t("окно осталось в фокусе", r.v === true, r);
   }

@@ -103,7 +103,7 @@ async function openStudent() {
   // Экстренное сочетание ловит главный процесс: работает, даже если страница не отвечает.
   let held: NodeJS.Timeout | null = null; const off = () => { if (held) clearTimeout(held); held = null; };
   wc.on("before-input-event", (e, i) => {
-    if (i.type === "keyDown" && i.control && i.shift && i.alt && i.code === "KeyP") { if (!held) held = setTimeout(() => { held = null; emergency(); }, 2000); return; }
+    if (i.type === "keyDown" && i.control && i.shift && i.alt && (i.code === "KeyP" || /^[pз]$/i.test(i.key))) { if (!held) held = setTimeout(() => { held = null; emergency(); }, 2000); return; }
     if (i.type === "keyUp") off();
     if (!lockdown.on || i.type !== "keyDown") return;
     const cmd = PLATFORM === "mac" ? i.meta : i.control;
