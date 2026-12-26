@@ -1,0 +1,24 @@
+{
+  "name": "studyfree-exam",
+  "productName": "StudyFree Exam",
+  "version": "1.0.0",
+  "description": "Экзамены StudyFree",
+  "author": "StudyFree",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "mac": "npm run build && electron-builder --mac --arm64 --x64 --publish never",
+    "win": "npm run build && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": { "koffi": "3.5.1" },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

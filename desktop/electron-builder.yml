@@ -1,0 +1,42 @@
+appId: com.studyfree.exam
+productName: StudyFree Exam
+copyright: StudyFree
+directories: { output: release, buildResources: res }
+files:
+  - dist/**
+  - package.json
+  - node_modules/koffi/**
+  - node_modules/@koromix/**
+  # Только исходники на C: в koffi/src/koffi/src лежат и нужные при запуске .cjs и .js.
+  - "!**/*.{md,d.ts,map,h,c,cc,cpp,hh,inc,def,lib}"
+  - "!node_modules/koffi/{doc,vendor,lib}/**"
+asar: true
+asarUnpack: ["**/*.node"]
+npmRebuild: false
+artifactName: StudyFree-Exam-${version}-${os}-${arch}.${ext}
+electronLanguages: [ru, en]
+mac:
+  files: ["!node_modules/@koromix/koffi-win32-x64/**"]
+  icon: res/icon.png
+  category: public.app-category.education
+  target: [{ target: dmg }]
+  # Без платной подписи Apple: подпись «для себя», без неё Mac на Apple не запустит программу совсем.
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  minimumSystemVersion: "12.0"
+  extendInfo:
+    NSCameraUsageDescription: Камера нужна для наблюдения на экзамене.
+    NSMicrophoneUsageDescription: Микрофон нужен для наблюдения на экзамене.
+win:
+  files: ["!node_modules/@koromix/koffi-darwin-*/**"]
+  icon: res/icon-win.png
+  target: [{ target: nsis, arch: [x64] }]
+nsis:
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+  shortcutName: StudyFree Exam
+  runAfterFinish: true
+  language: "1049"
+electronFuses: { runAsNode: false, enableNodeOptionsEnvironmentVariable: false, enableNodeCliInspectArguments: false, onlyLoadAppFromAsar: true, enableEmbeddedAsarIntegrityValidation: true }

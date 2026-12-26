@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>StudyFree Exam</title>
+<style>
+  body{margin:0;min-height:100vh;display:grid;place-items:center;font:17px/1.5 Georgia,"Times New Roman",serif;color:#1a1a1a;background:#fff}
+  main{width:min(520px,calc(100vw - 48px))} h1{font-size:28px;font-weight:600;margin:0 0 8px} p{margin:0 0 20px}
+  button,input{font:16px/1.2 -apple-system,"Segoe UI",Arial,sans-serif;padding:12px 18px;border:1px solid #8a8f98;border-radius:4px;background:#fff;color:#1a1a1a}
+  button.main{background:#1f3a5f;border-color:#1f3a5f;color:#fff} button:focus-visible,input:focus-visible{outline:3px solid #7fa3d1;outline-offset:2px}
+  .row{display:flex;gap:10px;flex-wrap:wrap} form{margin-top:28px;border-top:1px solid #d5d8dd;padding-top:20px} input{width:160px;letter-spacing:.2em;text-align:center} [hidden]{display:none!important} .bad{color:#9b1c1c}
+</style></head>
+<body><main>
+  <h1>Нет связи с сервером</h1>
+  <p id="info">Проверьте интернет. Страница откроется сама, когда связь появится.</p>
+  <div class="row"><button class="main" id="again">Повторить</button><button id="quit">Закрыть программу</button></div>
+  <form id="pin" hidden><p>Код проктора для этой работы, 8 цифр</p><div class="row"><input id="code" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="Код"><button>Снять блокировку</button></div><p class="bad" id="bad" role="alert"></p></form>
+</main><script>
+  const app = window.examApp, $ = id => document.getElementById(id);
+  app.load().then(w => { if (w && w.running) $("info").textContent = "Работа " + w.shortId + ": ответы сохранены, ответов " + Object.values(w.answers || {}).filter(v => String(v).trim()).length + ". Проверьте интернет. Тест продолжится сам, когда связь появится."; });
+  $("again").onclick = () => app.home();
+  $("quit").onclick = () => app.quit().catch(() => { $("pin").hidden = false; $("code").focus(); });
+  app.onEmergency(() => { $("pin").hidden = false; $("code").focus(); });
+  $("pin").onsubmit = async e => { e.preventDefault(); const ok = await app.emergencyUnlock($("code").value.trim()); $("bad").textContent = ok ? "" : "Код не подошёл"; if (ok) { $("pin").hidden = true; $("info").textContent = "Блокировка снята. Ответы сохранены."; } };
+  setInterval(() => { if (!document.activeElement || document.activeElement.id !== "code") app.home(); }, 10000);
+</script></body></html>

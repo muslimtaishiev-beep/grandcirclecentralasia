@@ -1,0 +1,39 @@
+name: Программа для экзаменов (Windows)
+on:
+  push:
+    branches: [exam-app]
+    paths: ["desktop/**", ".github/workflows/exam-app.yml"]
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: desktop } }
+    env: { EXAM_APP_TEST: "1", EXAM_APP_ORIGIN: "http://127.0.0.1:4173" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: node scripts/natives.mjs
+      # Проверочная сборка: без ключа подписи, с адресом поддельного сайта. Для работы не годится.
+      - run: node scripts/build.mjs
+      - run: npx electron-builder --win --x64 --publish never
+      - name: Установка
+        shell: pwsh
+        run: |
+          $f = Get-ChildItem release/*.exe | Select-Object -First 1
+          Start-Process $f.FullName -ArgumentList "/S" -Wait
+          Start-Sleep 3
+          $exe = "$env:LOCALAPPDATA\Programs\studyfree-exam\StudyFree Exam.exe"
+          if (!(Test-Path $exe)) { $exe = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "StudyFree Exam.exe" | Select-Object -First 1).FullName }
+          Stop-Process -Name "StudyFree Exam" -Force -ErrorAction SilentlyContinue
+          "EXE=$exe" >> $env:GITHUB_ENV
+          echo "::notice title=установлено::$exe"
+      - name: Проверка
+        run: node test/run.mjs "$EXE"
+        shell: bash
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: windows-check, path: "desktop/*.png\ndesktop/test/result.txt", retention-days: 7 }
