@@ -2,6 +2,7 @@ import admin from "firebase-admin";
 import { sendMail } from "./mail.js";
 import { appUrl, orgMail } from "./emailEvents.js";
 import { cancelJob, registerJobHandler, scheduleJob } from "./scheduler.js";
+import { checkTenantOpen, invalidateTenant } from "./tenantAccess.js";
 import { linkToken, subscribersCol } from "./subscribers.js";
 import { renderEmail, type EmailTemplate } from "../shared/emailTemplate.js";
 import { PER_RUN, sanitizeBroadcast, type AudienceCity } from "../shared/broadcasts.js";
@@ -99,6 +100,10 @@ registerJobHandler("broadcast", async job => {
     return { ...x, ...next } as FirebaseFirestore.DocumentData;
   });
   if (!b) return "не требуется";
+  // Пока рассылка ждала, платформа могла приостановить организацию или закрыть раздел.
+  invalidateTenant(t);
+  const gate = await checkTenantOpen(t, "broadcasts");
+  if (!gate.ok) { await ref.update({ status: "stopped", error: gate.error || "Раздел закрыт" }); return `остановлено: ${gate.error}`; }
   if (!b.counts?.total) await ref.update({ "counts.total": await audienceSize(t, sanitizeBroadcast(b).city) });
   await enqueue(t, id, n + 1, Date.now() + 3 * 60_000); // страховка на случай обрыва
 
