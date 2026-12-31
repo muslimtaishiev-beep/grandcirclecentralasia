@@ -37,7 +37,7 @@ export default function EmployeeAccessModal({ member, roles, tenant, busy, onClo
   );
 
   const disabledModules: string[] = Array.isArray(tenant?.disabledModules) ? tenant.disabledModules : [];
-  const disabledScreens: string[] = Array.isArray(tenant?.disabledScreens) ? tenant.disabledScreens : [];
+  const disabledScreens: string[] = [...(tenant?.disabledScreens || []), ...(tenant?.platformDisabledScreens || [])];
 
   const fromRole = useMemo(
     () => new Set<PermissionKey>(roles.find(r => r.id === roleId)?.permissions || []),

@@ -82,7 +82,11 @@ const Login: React.FC<LoginProps> = ({ lang = "ru" }) => {
       });
       const data = await res.json();
 
-      if (data.memberships && data.memberships.length > 0 && data.memberships[0].tenantId) {
+      // Состоит в нескольких организациях — выбирает сам на /workspace.
+      const orgs = new Set((data.memberships || []).map((m: { tenantId?: string }) => m.tenantId).filter(Boolean));
+      if (orgs.size > 1) {
+        navigate("/workspace");
+      } else if (data.memberships && data.memberships.length > 0 && data.memberships[0].tenantId) {
         const firstOrgSlug = data.memberships[0].tenantId;
         navigate(`/workspace/${firstOrgSlug}`);
       } else if (data.user?.defaultTenantId) {

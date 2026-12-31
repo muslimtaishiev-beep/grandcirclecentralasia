@@ -38,6 +38,8 @@ export type PermissionKey =
   | "intake:manage"
   // Заявки: кому из сотрудников слать уведомления в Telegram
   | "forms:notify"
+  // Сайт мероприятия и рассылки по подписчикам
+  | "site:manage" | "mailing:manage"
   // Администрирование
   | "team:manage" | "team:view" | "settings:manage" | "audit:view"
   // Финансы
@@ -80,6 +82,9 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: "intake:manage", label: "Приём заявок и бронирование", description: "Потоки приёма с внешних сайтов, занимаемые ресурсы и брони", category: "CRM и продажи" },
   { key: "forms:notify", label: "Уведомления по заявкам", description: "Подключать сотрудников к уведомлениям о новых заявках формы в Telegram (сотрудник подтверждает)", category: "CRM и продажи" },
 
+  { key: "site:manage", label: "Сайт мероприятия", description: "Дата, программа, спикеры, партнёры и вопросы на сайте; обращения гостей", category: "Мероприятие" },
+  { key: "mailing:manage", label: "Рассылки и подписчики", description: "Контакты подписчиков, отправка рассылок, обращения гостей", category: "Мероприятие" },
+
   { key: "finance:view", label: "Финансовая сводка", description: "Касса, выплаты и поступления на главной", category: "Обучение и журнал" },
 
   { key: "team:view", label: "Просмотр сотрудников", description: "Список сотрудников, их доступ и входы — без изменений", category: "Администрирование" },
@@ -121,6 +126,7 @@ export const PERMISSION_CODES: Record<PermissionKey, string> = {
   "chat:use": "ch", "tasks:use": "ta", "docs:use": "dc", "sheets:use": "sh", "tickets:check": "tk", "journals:manage": "jm", "journals:all": "ja", "presentations:manage": "pr", "files:manage": "fm",
   "admission:manage": "ad", "psych:conduct": "ps", "psych:view": "pv",
   "team:manage": "tg", "settings:manage": "sg", "team:view": "tw", "audit:view": "au", "finance:view": "fv",
+  "site:manage": "si", "mailing:manage": "ml",
 };
 
 export const encodePermissionCodes = (granted: Set<PermissionKey>): string =>
@@ -257,8 +263,18 @@ export const NAV_PERMISSION: Record<string, PermissionKey | PermissionKey[] | nu
   sites: ["team:manage", "settings:manage"],
   automations: ["team:manage", "settings:manage"],
   // Шаблоны писем: кто шлёт письма — приём, экзамены, заявки.
-  emailTemplates: ["settings:manage", "team:manage", "admission:manage", "tests:manage", "crm:manage", "certificates:issue"],
+  emailTemplates: ["settings:manage", "team:manage", "admission:manage", "tests:manage", "crm:manage", "certificates:issue", "mailing:manage"],
+  eventSite: "site:manage",
+  siteRequests: ["site:manage", "mailing:manage"],
+  broadcasts: "mailing:manage",
 };
+
+/**
+ * Разделы, которые платформа открывает организации отдельно: сайт мероприятия
+ * есть не у всех, а рассылка идёт с общего ящика. Пока раздела нет в
+ * platformEnabledScreens, он закрыт так же, как закрытый платформой.
+ */
+export const OPT_IN_SCREENS = new Set(["eventSite", "siteRequests", "broadcasts"]);
 
 /**
  * Модули организации, которые владелец может выключить целиком.
@@ -272,6 +288,7 @@ export const ORG_MODULES: { key: string; label: string; description: string; per
   { key: "mod_tickets", label: "Заявки и билеты", description: "Конструктор заявок, QR-билеты, проверка на входе", permissions: ["tickets:check"], screens: ["forms", "tickets"] },
   { key: "mod_intake", label: "Приём и бронирование", description: "Заявки с внешних сайтов, занимаемые ресурсы, брони", permissions: ["intake:manage"], screens: ["intake"] },
   { key: "mod_files", label: "Документы школы", description: "Папки, сбор документов у сотрудников, сроки и аналитика", permissions: ["files:manage"], screens: ["schoolDocs"] },
+  { key: "mod_event", label: "Мероприятие", description: "Сайт мероприятия, подписчики и рассылки", permissions: ["site:manage", "mailing:manage"], screens: ["eventSite", "siteRequests", "broadcasts"] },
   { key: "mod_docs", label: "Документы и таблицы", description: "Совместные документы и таблицы", permissions: ["docs:use", "sheets:use"], screens: ["docs", "sheets"] },
 ];
 
@@ -390,6 +407,8 @@ export const normalizeTenantStatus = (raw: unknown): "active" | "suspended" =>
 export interface TenantScreenFlags {
   /** Закрыто платформой (суперадмин). Организация этого не видит нигде и включить не может. */
   platformDisabledScreens?: unknown;
+  /** Открытые этой организации разделы из OPT_IN_SCREENS. */
+  platformEnabledScreens?: unknown;
   /** Скрыто самой организацией — из того, что платформа ей открыла. */
   disabledScreens?: unknown;
   /** Модули, скрытые организацией целиком (ключи ORG_MODULES). */
@@ -397,13 +416,19 @@ export interface TenantScreenFlags {
 }
 const asList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
 
+/** Всё, что закрыто платформой: явно и неоткрытые разделы «по запросу». */
+export function platformClosedScreens(t: TenantScreenFlags | null | undefined): string[] {
+  const on = new Set(asList(t?.platformEnabledScreens));
+  return [...new Set([...asList(t?.platformDisabledScreens), ...[...OPT_IN_SCREENS].filter(k => !on.has(k))])];
+}
+
 /**
  * Экраны, закрытые для организации: платформой ∪ организацией ∪ модулями.
  * Раньше суперадмин и владелец писали ОДНО поле, и владелец мог отменить
  * запрет платформы одной галочкой.
  */
 export function effectiveDisabledScreens(t: TenantScreenFlags): Set<string> {
-  const out = new Set<string>([...asList(t.platformDisabledScreens), ...asList(t.disabledScreens)]);
+  const out = new Set<string>([...platformClosedScreens(t), ...asList(t.disabledScreens)]);
   const mods = asList(t.disabledModules);
   for (const m of ORG_MODULES) if (mods.includes(m.key)) for (const sc of m.screens) out.add(sc);
   for (const k of NON_HIDEABLE_SCREENS) out.delete(k);
@@ -416,7 +441,7 @@ export type ScreenHiddenBy = "platform" | "org" | "module" | "permission";
 export function resolveScreens(i: TenantScreenFlags & { granted: Set<PermissionKey> }): {
   visible: string[]; hiddenBy: Record<string, ScreenHiddenBy>;
 } {
-  const platform = new Set(asList(i.platformDisabledScreens));
+  const platform = new Set(platformClosedScreens(i));
   const org = new Set(asList(i.disabledScreens));
   const mods = asList(i.disabledModules);
   const byModule = new Set<string>();

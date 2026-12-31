@@ -43,7 +43,7 @@ import { db, auth } from "../lib/firebase";
 import { TenantRequestsTab } from "../components/superadmin/TenantRequestsTab";
 import { PlatformAdminsTab } from "../components/superadmin/PlatformAdminsTab";
 import { UiFeedbackProvider, useUrlTab } from "../components/ui";
-import { ORG_MODULES, WORKSPACE_SCREENS, NON_HIDEABLE_SCREENS } from "../shared/permissions";
+import { ORG_MODULES, WORKSPACE_SCREENS, NON_HIDEABLE_SCREENS, platformClosedScreens } from "../shared/permissions";
 import toast from "react-hot-toast";
 
 interface OrganizationProject {
@@ -237,7 +237,7 @@ export default function SuperAdminDashboard() {
           proctoringEnabled: data.proctoringEnabled !== false,
           disabledModules: Array.isArray(data.disabledModules) ? data.disabledModules : [],
           disabledScreens: Array.isArray(data.disabledScreens) ? data.disabledScreens : [],
-          platformDisabledScreens: Array.isArray(data.platformDisabledScreens) ? data.platformDisabledScreens : [],
+          platformDisabledScreens: platformClosedScreens(data),
           proctoringFlags: data.proctoringFlags || {
             gazeAway: true,
             faceCount: true,

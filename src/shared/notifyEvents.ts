@@ -51,6 +51,8 @@ export const NOTIFY_EVENTS: NotifyEventDef[] = [
 
   { key: "form.submission", section: "forms", label: "Новая заявка в моих формах", for: [], on: true },
 
+  { key: "site.help", section: "forms", label: "Обращение с сайта мероприятия", for: ["site:manage", "mailing:manage"], on: true },
+
   { key: "docs.request", section: "docs", label: "Просят сдать документы", for: [], on: true },
   { key: "docs.remind", section: "docs", label: "Напоминание о сроке сдачи", for: [], on: true },
   { key: "docs.review", section: "docs", label: "Мои документы приняли или вернули", for: [], on: true },

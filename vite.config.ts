@@ -13,6 +13,8 @@ export default defineConfig(() => {
     },
     build: {
       rollupOptions: {
+        // «/» — сайт мероприятия (public/index.html), кабинет собирается в portal.html.
+        input: path.resolve(__dirname, 'portal.html'),
         output: {
           manualChunks: {
             'vendor-three': ['three', '@react-three/fiber', '@react-three/drei'],

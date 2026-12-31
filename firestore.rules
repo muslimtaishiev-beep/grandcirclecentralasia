@@ -140,6 +140,11 @@ service cloud.firestore {
       match /audit/{d}                   { allow read: if hasPerm(tenantId, 'au'); allow write: if false; }
       match /questionnaire_templates/{d} { allow read, write: if false; }
       match /admission_meta/{d}          { allow read, write: if false; }
+      // Сайт мероприятия, подписчики, обращения и рассылки — только сервер.
+      match /site/{d}              { allow read, write: if false; }
+      match /subscribers/{d}       { allow read, write: if false; }
+      match /site_requests/{d}     { allow read, write: if false; }
+      match /broadcasts/{d=**}     { allow read, write: if false; }
       match /exams/{d}             { allow read, write: if false; }
       match /exam_attempts/{d}     { allow read, write: if false; }
       match /exam_evidence/{d}     { allow read, write: if false; }

@@ -87,6 +87,13 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   "form.archive": "Форма в архиве",
   "form.restore": "Форма возвращена из архива",
   "form.purge": "Форма стёрта",
+  "site.save": "Сайт мероприятия изменён",
+  "site.request": "Обращение с сайта",
+  "broadcast.send": "Рассылка запущена",
+  "broadcast.stop": "Рассылка остановлена",
+  "broadcast.delete": "Рассылка удалена",
+  "subscriber.add": "Добавлен подписчик",
+  "subscriber.delete": "Подписчик удалён",
   "digitize.save": "Оцифровка сохранена",
   "digitize.delete": "Оригинал оцифровки удалён",
 };

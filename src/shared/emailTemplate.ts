@@ -191,9 +191,10 @@ export interface EmailOrg { name: string; logoUrl: string | null; signature?: st
 /**
  * Письмо целиком. base — адрес сайта для наших картинок (в письме нужны
  * полные ссылки). Кнопка рисуется, только если после подстановки ссылка
- * — настоящий https-адрес.
+ * — настоящий https-адрес. unsubscribeUrl — только у рассылок: вместо
+ * «отправлено автоматически» письмо говорит, почему пришло и как отписаться.
  */
-export function renderEmail(tpl: EmailTemplate, vars: Record<string, string>, org: EmailOrg, base: string): { subject: string; html: string } {
+export function renderEmail(tpl: EmailTemplate, vars: Record<string, string>, org: EmailOrg, base: string, unsubscribeUrl = ""): { subject: string; html: string } {
   const v = { ...vars, ...(org.name ? { организация: org.name } : {}) };
   const logoSrc = tpl.logo === "none" ? "" : tpl.logo === "custom" ? tpl.logoUrl : (org.logoUrl || "");
   const logo = logoSrc ? absolute(logoSrc, base) : "";
@@ -219,7 +220,7 @@ ${button ? `<table role="presentation" cellpadding="0" cellspacing="0" style="ma
 </td></tr>
 <tr><td style="padding:16px 28px 22px;border-top:1px solid #e2e8f0;background:#f8fafc;">
 ${footer ? richText(footer, v, "margin:0 0 8px;font-size:13px;line-height:19px;color:#475569;") : ""}
-<p style="margin:0;font-size:11px;line-height:16px;color:#94a3b8;">Письмо отправлено автоматически.</p>
+<p style="margin:0;font-size:11px;line-height:16px;color:#94a3b8;">${/^https?:\/\/[^\s"'<>]+$/.test(unsubscribeUrl) ? `Вы подписались на новости${org.name ? ` «${esc(org.name)}»` : ""}. <a href="${esc(unsubscribeUrl)}" style="color:#64748b;">Отписаться</a>` : "Письмо отправлено автоматически."}</p>
 </td></tr>
 </table></td></tr></table></body></html>`;
   return { subject: fillVars(tpl.subject, v).trim() || org.name, html };

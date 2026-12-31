@@ -38,11 +38,14 @@ const NEED = {
   emails: ["settings:manage", "team:manage", "admission:manage", "tests:manage", "crm:manage", "certificates:issue"],
   forms: ["team:manage", "certificates:issue", "crm:manage"],
   finance: ["finance:view", "edu:payroll"],
+  subscribers: ["mailing:manage"],
+  requests: ["site:manage", "mailing:manage"],
 } satisfies Record<string, PermissionKey[]>;
 
 const SCREEN: Record<string, string> = {
   members: "team", tasks: "tasks", deals: "crm", exams: "exams", review: "exams",
   admissions: "admissions", emails: "emailTemplates", forms: "forms", finance: "payroll",
+  subscribers: "broadcasts", requests: "siteRequests",
 };
 
 router.get("/:tenantId", requireFirebaseAuth, requireScreen("dashboard", (req: any) => req.params.tenantId), async (req: any, res: any) => {
@@ -133,6 +136,14 @@ router.get("/:tenantId", requireFirebaseAuth, requireScreen("dashboard", (req: a
     const cash = fees + monthly;
     return { accepted: sub.size, fees, monthly, contracts, cash, payroll, net: cash - payroll };
   });
+
+  if (can("subscribers")) jobs.subscribers = safe("subscribers", async () => {
+    const q = col(t, "subscribers");
+    const [active, pending] = await Promise.all([q.where("status", "==", "active").count().get(), q.where("status", "==", "pending").count().get()]);
+    return { active: active.data().count, pending: pending.data().count };
+  });
+
+  if (can("requests")) jobs.requests = safe("requests", async () => ({ fresh: (await col(t, "site_requests").where("status", "==", "new").count().get()).data().count }));
 
   const keys = Object.keys(jobs);
   const done = await Promise.all(keys.map(k => jobs[k]));

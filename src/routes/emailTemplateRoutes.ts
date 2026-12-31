@@ -27,14 +27,14 @@ const TENANT = /^[A-Za-z0-9_-]{2,80}$/;
 const ID = /^[A-Za-z0-9_-]{4,64}$/;
 const FILE = /^[A-Za-z0-9_-]{20,40}\.jpg$/;
 /** Кто собирает и выбирает шаблоны: те, у кого есть что слать. */
-const EMAIL_PERMS: PermissionKey[] = ["settings:manage", "team:manage", "admission:manage", "tests:manage", "crm:manage", "certificates:issue"];
+const EMAIL_PERMS: PermissionKey[] = ["settings:manage", "team:manage", "admission:manage", "tests:manage", "crm:manage", "certificates:issue", "mailing:manage"];
 const fail = (res: any, status: number, error: string, extra: object = {}) => res.status(status).json({ success: false, error, ...extra });
 
-async function caller(req: any, res: any) {
+async function caller(req: any, res: any, ...also: PermissionKey[]) {
   const t = String(req.params.t || "");
   if (!TENANT.test(t)) { fail(res, 400, "Неверная организация"); return null; }
   const c = await staffCaller(db(), t, req.user);
-  if (!hasPerm(c, ...EMAIL_PERMS)) { fail(res, 403, "Нет доступа"); return null; }
+  if (!hasPerm(c, ...EMAIL_PERMS, ...also)) { fail(res, 403, "Нет доступа"); return null; }
   return { t, c: c! };
 }
 
@@ -196,10 +196,10 @@ router.delete("/:t/:id", requireFirebaseAuth, async (req: any, res: any) => {
   } catch (e) { console.error("[email-templates]", e); return fail(res, 500, "Не получилось удалить"); }
 });
 
-/** Картинка: JPEG, сжатый в браузере (data URL), до 1.5 МБ. */
+/** Картинка: JPEG, сжатый в браузере (data URL), до 1.5 МБ. Отсюда же — фото и логотипы сайта мероприятия. */
 router.post("/:t/image", requireFirebaseAuth, async (req: any, res: any) => {
   try {
-    const a = await caller(req, res); if (!a) return;
+    const a = await caller(req, res, "site:manage"); if (!a) return;
     const m = String(req.body?.dataUrl || "").match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
     if (!m) return fail(res, 400, "Нужна картинка JPEG");
     const buf = Buffer.from(m[1], "base64");

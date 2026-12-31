@@ -5,7 +5,7 @@ import { randomBytes } from "crypto";
 import {
   ALL_PERMISSION_KEYS, isPermissionKey, ROLE_PRESETS, ORG_MODULES,
   hasFullAccess, migrateLegacyPermissions, resolvePermissions, isSystemRoleName,
-  WORKSPACE_SCREENS, NON_HIDEABLE_SCREENS, resolveScreens, normalizeTenantStatus,
+  WORKSPACE_SCREENS, NON_HIDEABLE_SCREENS, resolveScreens, normalizeTenantStatus, platformClosedScreens, OPT_IN_SCREENS,
 } from "../shared/permissions.js";
 import { checkTenantOpen, invalidateTenant, requireScreen } from "../server/tenantAccess.js";
 import { requireFirebaseAuth } from "./authRoutes.js";
@@ -125,11 +125,12 @@ router.get("/my", requireFirebaseAuth, async (req: any, res: any) => {
             ...data, id: d.id,
             role: "superadmin", permissions: [], customPermissions: [],
             effectivePermissions: ALL_PERMISSION_KEYS,
-            platformDisabledScreens: Array.isArray(data.platformDisabledScreens) ? data.platformDisabledScreens : [],
+            platformDisabledScreens: platformClosedScreens(data),
             disabledScreens: Array.isArray(data.disabledScreens) ? data.disabledScreens : [],
             disabledModules: Array.isArray(data.disabledModules) ? data.disabledModules : [],
             // Суперадмину видно всё — и разделы, закрытые для организации.
-            visibleScreens: WORKSPACE_SCREENS.map(sx => sx.key),
+            // Кроме разделов «по запросу», которых у организации нет.
+            visibleScreens: WORKSPACE_SCREENS.map(sx => sx.key).filter(k => !OPT_IN_SCREENS.has(k) || !platformClosedScreens(data).includes(k)),
             status: normalizeTenantStatus(data.status),
             suspended: normalizeTenantStatus(data.status) === "suspended",
           };
@@ -181,7 +182,8 @@ router.get("/my", requireFirebaseAuth, async (req: any, res: any) => {
       // скрыла организация, что не выдано сотруднику. Клиент получает готовый
       // список и не гадает.
       const flags = {
-        platformDisabledScreens: Array.isArray(data.platformDisabledScreens) ? data.platformDisabledScreens : [],
+        platformDisabledScreens: platformClosedScreens(data),
+        platformEnabledScreens: data.platformEnabledScreens,
         disabledScreens: Array.isArray(data.disabledScreens) ? data.disabledScreens : [],
         disabledModules: Array.isArray(data.disabledModules) ? data.disabledModules : [],
       };
@@ -740,7 +742,7 @@ router.put("/:id/screens", requireFirebaseAuth, requireSettings, requireScreen("
     // Это слой ОРГАНИЗАЦИИ. Закрытое платформой сюда не попадает: его
     // организация не видит и включить не может (см. platformDisabledScreens).
     const snap = await db.collection("tenants").doc(req.params.id).get();
-    const platform = new Set<string>(Array.isArray(snap.data()?.platformDisabledScreens) ? snap.data()!.platformDisabledScreens.map(String) : []);
+    const platform = new Set<string>(platformClosedScreens(snap.data()));
     const disabled = (Array.isArray(req.body?.disabledScreens) ? req.body.disabledScreens : [])
       .map(String)
       .filter((k: string) => known.has(k) && !NON_HIDEABLE_SCREENS.has(k) && !platform.has(k));

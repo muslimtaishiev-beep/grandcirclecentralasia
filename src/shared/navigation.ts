@@ -14,7 +14,8 @@ import type { PermissionKey } from "./permissions.js";
 export type NavIcon =
   | "home" | "admissions" | "exams" | "schedule" | "journals" | "subscriptions" | "presentations"
   | "crm" | "forms" | "tickets" | "intake" | "chat" | "tasks" | "docs" | "sheets" | "digitize" | "payroll"
-  | "files" | "team" | "audit" | "integrations" | "departments" | "workspace" | "emails" | "automations" | "sites" | "functions" | "billing" | "builder";
+  | "files" | "team" | "audit" | "integrations" | "departments" | "workspace" | "emails" | "automations" | "sites" | "functions" | "billing" | "builder"
+  | "requests" | "broadcasts";
 
 export interface NavSub { label: string; path: string; keywords?: string }
 
@@ -42,6 +43,16 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     id: "home", label: "Главная", items: [
       { screen: "dashboard", label: "Главная", path: "", icon: "home", match: ["/dashboard"] },
+    ],
+  },
+  {
+    id: "event", label: "Мероприятие", items: [
+      { screen: "eventSite", label: "Сайт", path: "/event-site", icon: "sites", sub: [{ label: "Сайт мероприятия", path: "/event-site", keywords: "дата программа спикеры партнёры билеты вопросы" }] },
+      { screen: "siteRequests", label: "Обращения", path: "/requests", icon: "requests", sub: [{ label: "Обращения с сайта", path: "/requests", keywords: "помощь билет связаться" }] },
+      {
+        screen: "broadcasts", label: "Рассылки", path: "/broadcasts", icon: "broadcasts",
+        sub: [{ label: "Рассылки", path: "/broadcasts", keywords: "письма новости" }, { label: "Подписчики", path: "/broadcasts?tab=subscribers", keywords: "контакты база" }],
+      },
     ],
   },
   {

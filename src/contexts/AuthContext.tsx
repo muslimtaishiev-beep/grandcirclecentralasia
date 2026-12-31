@@ -44,6 +44,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // mount using the still-stale cached token and get permission-denied on a
       // freshly granted membership, even though the claims exist moments later.
       if (currentUser) {
+        // Вошли, но кабинет ещё не готов: пусть ждёт, а не считает человека
+        // не вошедшим — иначе сразу после входа его возвращало на пустую форму.
+        setLoading(true);
         try {
           const token = await currentUser.getIdToken();
           // Bounded wait: if /api/auth/me hangs (cold start, slow Firestore scan),

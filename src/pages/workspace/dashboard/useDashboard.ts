@@ -13,6 +13,8 @@ export interface DashboardData {
   emails?: Block<{ failed: number }>;
   forms?: Block<{ unanswered: number }>;
   finance?: Block<{ accepted: number; fees: number; monthly: number; contracts: number; cash: number; payroll: number; net: number }>;
+  subscribers?: Block<{ active: number; pending: number }>;
+  requests?: Block<{ fresh: number }>;
 }
 
 export type DashboardState =

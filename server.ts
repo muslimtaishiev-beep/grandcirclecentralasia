@@ -153,6 +153,12 @@ app.use(/^\/api\/exam-public\/[^/]+\/start(-referral)?$/, rateLimit({
   message: { success: false, error: "Слишком много попыток начать экзамен — подождите несколько минут." },
   standardHeaders: true, legacyHeaders: false, validate: false,
 }));
+// Форма контактов на сайте мероприятия: гости могут сидеть на одном Wi-Fi.
+app.use("/api/event-site/subscribe", rateLimit({
+  windowMs: 10 * 60 * 1000, max: 60,
+  message: { success: false, error: "Слишком много отправок — подождите несколько минут." },
+  standardHeaders: true, legacyHeaders: false, validate: false,
+}));
 app.use("/api/admin/login", authLimiter);
 app.use("/api/tenants/request", authLimiter);
 
@@ -293,6 +299,8 @@ import examAdminRoutes from "./src/routes/examAdminRoutes.js";
 import examProctorRoutes, { examAppRoutes, examEmergencyRoutes } from "./src/routes/examProctorRoutes.js";
 import examPublicRoutes from "./src/routes/examPublicRoutes.js";
 import dashboardRoutes from "./src/routes/dashboardRoutes.js";
+import eventSiteRoutes from "./src/routes/eventSiteRoutes.js";
+import broadcastRoutes from "./src/routes/broadcastRoutes.js";
 import { sendTestResultEmail } from "./emailService.js";
 
 app.use("/api/auth", authRoutes);
@@ -317,6 +325,8 @@ app.use("/api/telegram", telegramRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/email-templates", emailTemplateRoutes);
 app.use("/api/result-pages", resultPageRoutes);
+app.use("/api/event-site", eventSiteRoutes);
+app.use("/api/broadcasts", broadcastRoutes);
 app.use("/api/cron", schedulerRouter);
 app.use("/api/form-notify", formNotifyRoutes);
 app.use("/api/notify", notifyRoutes);
@@ -828,6 +838,7 @@ const RETIRED_ENDPOINTS: [string, string][] = [
   ["get", "/api/public/check-retake/:shortId"],
   ["post", "/api/gas"],
   ["post", "/api/subscribe"],
+  ["post", "/api/public/subscribe"], // подписка — /api/event-site/subscribe
 ];
 for (const [method, path] of RETIRED_ENDPOINTS) {
   (app as any)[method](path, (req: express.Request, res: express.Response) => {
@@ -861,29 +872,6 @@ app.get("/api/public/data", async (req, res) => {
 app.get("/api/public/maintenance", async (_req, res) => {
   try { return res.json(await readMaintenance()); }
   catch { return res.json({ enabled: false }); }
-});
-
-// 2. Subscribe to newsletter
-app.post("/api/public/subscribe", async (req, res) => {
-  const { email, name, ticket } = req.body;
-  if (!email || !email.includes("@")) {
-    return res.status(400).json({ error: "Invalid email address." });
-  }
-
-  const db = await readDb();
-  if (!db.subscribers) db.subscribers = [];
-  
-  if (!db.subscribers.some((s: any) => s.email === email)) {
-    db.subscribers.push({
-      id: "sub_" + Date.now(),
-      email,
-      name: name || "",
-      ticket: ticket || "",
-      date: new Date().toISOString()
-    });
-    await writeDb(db);
-  }
-  res.status(201).json({ success: true });
 });
 
 // ADMIN ENDPOINTS
@@ -1507,17 +1495,25 @@ app.get("/api/admin/subscribers/export", requireSuperadmin, async (req, res) => 
 // Dev vs Production Setup for Vite Frontend Assets
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
+    // «/» — сайт мероприятия (public/index.html), всё остальное — кабинет (portal.html).
+    app.get("/", (_req, res) => res.sendFile(path.join(process.cwd(), "public", "index.html")));
     const { createServer } = await import("vite");
     const vite = await createServer({
       server: { middlewareMode: true },
-      appType: "spa",
+      appType: "custom",
     });
     app.use(vite.middlewares);
+    app.get("*", async (req, res, next) => {
+      try {
+        const html = await fs.readFile(path.join(process.cwd(), "portal.html"), "utf8");
+        res.type("html").send(await vite.transformIndexHtml(req.originalUrl, html));
+      } catch (e) { next(e); }
+    });
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
     app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+      res.sendFile(path.join(distPath, "portal.html"));
     });
   }
 

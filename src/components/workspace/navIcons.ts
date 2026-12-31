@@ -1,6 +1,6 @@
 import {
   BookOpen, Briefcase, Calendar, CheckSquare, ClipboardList, CreditCard, DollarSign, FileCheck2, FileSpreadsheet,
-  FileText, FolderOpen, FolderTree, Globe, Hammer, LayoutDashboard, Mail, MessageSquare, MonitorPlay, QrCode, ScanText, Settings2,
+  FileText, FolderOpen, FolderTree, Globe, Hammer, LayoutDashboard, LifeBuoy, Mail, Megaphone, MessageSquare, MonitorPlay, QrCode, ScanText, Settings2,
   Plug, ScrollText, Sliders, Sparkles, UserPlus, Users, Zap, type LucideIcon,
 } from "lucide-react";
 import type { NavIcon } from "../../shared/navigation";
@@ -12,4 +12,5 @@ export const NAV_ICONS: Record<NavIcon, LucideIcon> = {
   intake: Sliders, chat: MessageSquare, tasks: CheckSquare, docs: FileText, files: FolderOpen, sheets: FileSpreadsheet, digitize: ScanText,
   payroll: DollarSign, team: Users, audit: ScrollText, integrations: Plug, departments: FolderTree, workspace: Sparkles, emails: Mail,
   automations: Zap, sites: Globe, functions: Settings2, billing: CreditCard, builder: Hammer,
+  requests: LifeBuoy, broadcasts: Megaphone,
 };

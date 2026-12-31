@@ -1,6 +1,6 @@
 import React from "react";
 import { useOutletContext, Link, useParams } from "react-router-dom";
-import { Users, FileText, CheckSquare, TrendingUp, ArrowRight, AlertTriangle, UserCheck, ClipboardCheck, MailWarning, Inbox, Landmark, Building2, Layers } from "lucide-react";
+import { Users, FileText, CheckSquare, TrendingUp, ArrowRight, AlertTriangle, UserCheck, ClipboardCheck, MailWarning, Inbox, Landmark, Building2, Layers, LifeBuoy, Megaphone } from "lucide-react";
 import { resolveWorkspaceConfig } from "../../shared/workspaceConfig";
 import { Button, EmptyState, PageHeader, Spinner } from "../../components/ui";
 import { useDashboard } from "./dashboard/useDashboard";
@@ -39,6 +39,7 @@ export default function WorkspaceDashboard() {
   if (b.exams?.ok && (b.exams.unreviewed ?? 0) > 0) attention.push({ key: "rev", label: "Непроверенные работы", count: b.exams.unreviewed as number, to: `${base}/exams`, icon: <ClipboardCheck className="w-4 h-4" /> });
   if (b.emails?.ok && b.emails.failed > 0) attention.push({ key: "mail", label: "Письма не ушли", count: b.emails.failed, to: `${base}/settings/emails?tab=log`, icon: <MailWarning className="w-4 h-4" /> });
   if (b.forms?.ok && b.forms.unanswered > 0) attention.push({ key: "forms", label: "Заявки без ответа", count: b.forms.unanswered, to: `${base}/builder/forms`, icon: <Inbox className="w-4 h-4" /> });
+  if (b.requests?.ok && b.requests.fresh > 0) attention.push({ key: "req", label: "Просят помочь с билетом", count: b.requests.fresh, to: `${base}/requests`, icon: <LifeBuoy className="w-4 h-4" /> });
   const failedBlocks = (Object.keys(b) as (keyof typeof b)[]).filter(k => b[k] && !b[k]!.ok);
 
   return (
@@ -46,7 +47,7 @@ export default function WorkspaceDashboard() {
       <PageHeader title={cfg.dashboardTitle || name || "Главная"} />
       {cfg.dashboardSubtitle && <p className="-mt-2 text-sm text-[var(--text-muted)]">{cfg.dashboardSubtitle}</p>}
 
-      {(attention.length > 0 || failedBlocks.some(k => ["admissions", "emails", "forms"].includes(k))) && (
+      {(attention.length > 0 || failedBlocks.some(k => ["admissions", "emails", "forms", "requests"].includes(k))) && (
         <Panel title="Требует внимания">
           <div className="flex flex-wrap gap-2">
             {attention.map(a => (
@@ -54,13 +55,14 @@ export default function WorkspaceDashboard() {
                 <Button variant="secondary" icon={a.icon}>{a.label}<span className="ml-1 rounded-full bg-rose-600 text-white px-2 text-xs tabular-nums">{a.count}</span></Button>
               </Link>
             ))}
-            {failedBlocks.some(k => ["admissions", "emails", "forms"].includes(k)) && <Button variant="ghost" icon={<AlertTriangle className="w-4 h-4 text-rose-600" />} onClick={reload}>Часть сводки не загрузилась — повторить</Button>}
+            {failedBlocks.some(k => ["admissions", "emails", "forms", "requests"].includes(k)) && <Button variant="ghost" icon={<AlertTriangle className="w-4 h-4 text-rose-600" />} onClick={reload}>Часть сводки не загрузилась — повторить</Button>}
           </div>
         </Panel>
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {b.members && <Stat title="Сотрудники" icon={<Users className="w-5 h-5" />} to={`${base}/settings/team`} block={b.members} pick={x => x.count} onRetry={reload} />}
+        {b.subscribers && <Stat title="Подписчики" icon={<Megaphone className="w-5 h-5" />} to={`${base}/broadcasts?tab=subscribers`} block={b.subscribers} pick={x => x.active} sub={x => (x.pending ? `Не подтвердили: ${x.pending}` : "")} onRetry={reload} />}
         {b.exams && (b.exams.ok ? b.exams.openExams !== undefined : true) && (
           <Stat title="Экзамены открыты" icon={<FileText className="w-5 h-5" />} to={`${base}/exams`} block={b.exams} pick={x => x.openExams ?? 0}
             sub={x => <>{x.inProgress ? `Пишут сейчас: ${x.inProgress}` : `Всего: ${x.totalExams ?? 0}`}</>} onRetry={reload} />

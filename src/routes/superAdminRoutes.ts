@@ -1,7 +1,7 @@
 import { Router } from "express";
 import admin from "firebase-admin";
 import { requireFirebaseAuth } from "./authRoutes.js";
-import { WORKSPACE_SCREENS, NON_HIDEABLE_SCREENS, normalizeTenantStatus } from "../shared/permissions.js";
+import { WORKSPACE_SCREENS, NON_HIDEABLE_SCREENS, OPT_IN_SCREENS, normalizeTenantStatus } from "../shared/permissions.js";
 import { invalidateTenant } from "../server/tenantAccess.js";
 import { provisionTenant, ProvisionError } from "../server/provisionTenant.js";
 import { syncClaims } from "../server/claims.js";
@@ -224,7 +224,7 @@ router.put("/tenants/:id/platform-screens", requireFirebaseAuth, requireSuperAdm
       .map(String).filter((k: string) => known.has(k) && !NON_HIDEABLE_SCREENS.has(k));
     const ref = tenantRef(req.params.id);
     if (!(await ref.get()).exists) return res.status(404).json({ success: false, error: "Организация не найдена" });
-    await ref.update({ platformDisabledScreens: disabled, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+    await ref.update({ platformDisabledScreens: disabled, platformEnabledScreens: [...OPT_IN_SCREENS].filter(k => !disabled.includes(k)), updatedAt: admin.firestore.FieldValue.serverTimestamp() });
     invalidateTenant(req.params.id);
     await recordAuditLog(admin.firestore(), {
       userId: req.user.uid, userEmail: req.user.email, action: "TENANT_PLATFORM_SCREENS",

@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://studyfreeforum.com/sitemap.xml
+Sitemap: https://www.studyfreeforum.com/sitemap.xml

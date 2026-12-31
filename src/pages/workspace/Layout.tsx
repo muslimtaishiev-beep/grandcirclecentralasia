@@ -3,7 +3,6 @@ import { Outlet, useNavigate, useLocation, useParams, Link } from "react-router-
 import { useAuth } from "../../contexts/AuthContext";
 import { useTheme } from "../../contexts/ThemeContext";
 import { 
-  Building,
   Settings,
   LayoutDashboard,
   LogOut,
@@ -46,6 +45,7 @@ import SpotlightCommandBar, { type SpotlightEntry } from "../../components/commo
 import { NAV_GROUPS, activeNavItem, type NavItem } from "../../shared/navigation";
 import { NAV_ICONS } from "../../components/workspace/navIcons";
 import { UiFeedbackProvider } from "../../components/ui";
+import { OrgChooser, OrgSwitcher } from "../../components/workspace/OrgSwitcher";
 
 
 export default function WorkspaceLayout() {
@@ -68,7 +68,8 @@ export default function WorkspaceLayout() {
   }, []);
 
   const [tenants, setTenants] = useState<any[]>([]);
-  const [activeTenant, setActiveTenant] = useState<any>(null);
+  // Организация — всегда та, что в адресе: при переключении страница ни кадра не видит прежнюю.
+  const activeTenant = React.useMemo<any>(() => tenants.find(t => t.id === orgId) || null, [tenants, orgId]);
   const [loading, setLoading] = useState(true);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -92,19 +93,12 @@ export default function WorkspaceLayout() {
     fetchTenants();
   }, [user]);
 
+  // Одна организация — сразу в неё; несколько — выбор (экран ниже).
   useEffect(() => {
-    if (tenants.length > 0) {
-      if (orgId) {
-        const match = tenants.find(t => t.id === orgId);
-        if (match) setActiveTenant(match);
-        else navigate(`/workspace/${tenants[0].id}`, { replace: true });
-      } else {
-        const stored = localStorage.getItem("active_tenant_id");
-        const match = tenants.find(t => t.id === stored) || tenants[0];
-        navigate(`/workspace/${match.id}`, { replace: true });
-      }
-    }
-  }, [orgId, tenants, navigate]);
+    if (!tenants.length || activeTenant) return;
+    if (tenants.length === 1) navigate(`/workspace/${tenants[0].id}`, { replace: true });
+    else if (orgId) navigate("/workspace", { replace: true });
+  }, [orgId, tenants, activeTenant, navigate]);
 
   const fetchTenants = async () => {
     try {
@@ -207,6 +201,8 @@ export default function WorkspaceLayout() {
     return <div className="min-h-dvh bg-[var(--bg-app)] flex items-center justify-center text-[var(--text-muted)] font-mono text-sm">Загрузка…</div>;
   }
 
+  if (!activeTenant && tenants.length > 1) return <OrgChooser tenants={tenants} onLogout={logout} />;
+
   return (
     <div 
       className="h-dvh w-full flex flex-col overflow-hidden transition-colors duration-300 relative"
@@ -239,14 +235,7 @@ export default function WorkspaceLayout() {
             <ArrowLeft className="w-5 h-5" />
           </button>
           
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 shrink-0 rounded bg-[var(--accent)] flex items-center justify-center">
-              <Building className="w-4 h-4 text-white" />
-            </div>
-            <span className="font-bold text-[var(--text-main)] truncate text-sm sm:text-base">
-              {activeTenant?.name && !activeTenant.name.startsWith("org_") ? activeTenant.name : "Воркспейс"}
-            </span>
-          </div>
+          <OrgSwitcher tenants={tenants} active={activeTenant} />
         </div>
 
         {/* Center: Search & Global Tabs */}
@@ -444,7 +433,7 @@ export default function WorkspaceLayout() {
                    </p>
                  </div>
                ) : (
-                 <Outlet context={{ activeTenant: activeTenant || (orgId ? { id: orgId, name: orgId, slug: orgId } : null), tenants, refreshTenants: fetchTenants }} />
+                 <Outlet key={orgId} context={{ activeTenant: activeTenant || (orgId ? { id: orgId, name: orgId, slug: orgId } : null), tenants, refreshTenants: fetchTenants }} />
                )}
                <UiFeedbackProvider />
             </main>

@@ -1,21 +1,10 @@
 import React, { useState, useEffect, Suspense, lazy } from "react";
-import { motion } from "framer-motion";
-import { Globe, Phone, Loader2 } from "lucide-react";
+import { Globe, Loader2 } from "lucide-react";
 
 // Components — lazy-loaded to reduce initial bundle
 const Header = lazy(() => import("./components/Header"));
-const Hero = lazy(() => import("./components/Hero"));
-const GlobeSplitSection = lazy(() => import("./components/GlobeSplitSection").then(m => ({ default: m.GlobeSplitSection })));
-const SchedulePanel = lazy(() => import("./components/SchedulePanel"));
-const TicketsPanel = lazy(() => import("./components/TicketsPanel"));
-const PartnersPanel = lazy(() => import("./components/PartnersPanel"));
-const Newsletter = lazy(() => import("./components/Newsletter"));
-const FAQSection = lazy(() => import("./components/FAQSection"));
-const AdminCMS = lazy(() => import("./components/AdminCMS"));
 const SubscriptionBillingDashboard = React.lazy(() => import('./pages/workspace/billing/SubscriptionBillingDashboard'));
-const GlobalWatermarks = lazy(() => import("./components/GlobalWatermarks"));
-const MetricsCarousel = lazy(() => import("./components/MetricsCarousel").then(m => ({ default: m.MetricsCarousel })));
-import { Routes, Route, useLocation, useNavigate, useParams, useSearchParams, Link, Navigate } from "react-router-dom";
+import { Routes, Route, useLocation, useParams, useSearchParams, Link, Navigate } from "react-router-dom";
 
 // New Pages
 const Login = lazy(() => import("./pages/Login"));
@@ -84,6 +73,9 @@ const PresentationsPage = lazy(() => import("./pages/workspace/presentations/Pre
 const SchoolDocsPage = lazy(() => import("./pages/workspace/schoolDocs/SchoolDocsPage"));
 const ShowPresentation = lazy(() => import("./pages/public/ShowPresentation"));
 const AdmissionLink = lazy(() => import("./pages/public/AdmissionLink"));
+const EventSitePage = lazy(() => import("./pages/workspace/event/EventSitePage"));
+const RequestsPage = lazy(() => import("./pages/workspace/event/RequestsPage"));
+const BroadcastsPage = lazy(() => import("./pages/workspace/event/BroadcastsPage"));
 const AdmissionsScreen = lazy(() => import("./pages/workspace/admissions/AdmissionsScreen"));
 
 import { ProtectedRoute } from "./components/ProtectedRoute";
@@ -100,14 +92,23 @@ import CookieBanner from "./components/ui/CookieBanner";
 import { SkipToContent } from "./components/ui/SkipToContent";
 import { captureUtmParameters } from "./lib/utmTracker";
 
-import { PublicData } from "./types";
-import { staticDb } from "./data/staticDb";
 
 
 import { GlobalTooltip } from "./components/ui/GlobalTooltip";
 
 /** Страницы, где нужен подвал сайта форума (LEAD+ Forum). */
-const FORUM_FOOTER_PATHS = new Set(["/", "/privacy", "/terms"]);
+const FORUM_FOOTER_PATHS = new Set(["/privacy", "/terms"]);
+
+/**
+ * Главная — отдельная страница (public/index.html), её отдаёт хостинг, а не
+ * это приложение. Переход внутри приложения на «/» открывает её заново.
+ */
+function ToMainSite({ hash = "" }: { hash?: string }) {
+  // Само приложение оказалось на «/» — хостинг отдал не ту страницу: перезагрузка ушла бы в круг.
+  const [stuck] = useState(() => new URL(performance.getEntriesByType("navigation")[0]?.name || window.location.href).pathname === "/");
+  useEffect(() => { if (!stuck) window.location.replace(`/${hash}`); }, [stuck, hash]);
+  return stuck ? <Navigate to="/login" replace /> : null;
+}
 
 /** Старые ссылки exams?tab=admissions / ?side=psych → «Приём». Срабатывает до проверки прав на «Экзамены»: у сотрудника приёма их может не быть. */
 function LegacyAdmissionsRedirect({ children }: { children: React.ReactNode }) {
@@ -135,37 +136,13 @@ export default function App() {
   
   // Basic routing via react-router
   const location = useLocation();
-  const navigateRouter = useNavigate();
   const currentPath = location.pathname;
-  const [loading, setLoading] = useState(true);
   const [dataTrigger, setDataTrigger] = useState(0);
-  const [showAllSpeakers, setShowAllSpeakers] = useState(false);
 
   // Maintenance state
   const [maintenanceInfo, setMaintenanceInfo] = useState<{ enabled: boolean; message?: string; estimatedTime?: string }>({ enabled: false });
 
-  const navigate = (path: string) => {
-    navigateRouter(path);
-    window.scrollTo(0, 0);
-  };
-
-  const [publicData, setPublicData] = useState<PublicData | null>(null);
-
   useEffect(() => {
-    const fetchPublicData = async () => {
-      try {
-        const response = await fetch("/api/public/data");
-        if (response.ok) {
-          const resJson = await response.json();
-          setPublicData(resJson);
-        }
-      } catch (err) {
-        console.error("Failed to load global server resources.", err);
-      } finally {
-        setLoading(false);
-      }
-    };
-
     const fetchMaintenance = async () => {
       try {
         const res = await fetch("/api/public/maintenance");
@@ -176,7 +153,6 @@ export default function App() {
       } catch (e) {}
     };
 
-    fetchPublicData();
     fetchMaintenance();
   }, [dataTrigger]);
 
@@ -184,23 +160,9 @@ export default function App() {
     setDataTrigger(prev => prev + 1);
   };
 
-  // The app will now render immediately using staticDb while the backend wakes up in the background.
-
-  const data = {
-    settings: publicData?.settings || staticDb.settings,
-    speakers: publicData?.speakers || staticDb.speakers,
-    program: publicData?.program || staticDb.program,
-    partners: publicData?.partners || staticDb.partners,
-    tickets: publicData?.tickets || staticDb.tickets,
-    metrics: publicData?.metrics && publicData.metrics.length > 0 ? publicData.metrics : staticDb.metrics,
-    universities: publicData?.universities && publicData.universities.length > 0 ? publicData.universities : []
-  } as unknown as PublicData;
-
-  const isAdminPath = currentPath === "/admin";
   /** Экзамен и программа для него: без шапки форума и плашек поверх вопросов. */
   const isExamPath = /^\/(exam|app)(\/|$)/.test(currentPath);
   const isSuperAdminPath = currentPath.startsWith("/super-admin");
-  const isTicketsPath = currentPath === "/tickets";
 
   // Maintenance Mode Dynamic Control (except for /super-admin)
   const isMaintenanceActive = Boolean(maintenanceInfo.enabled) && !isSuperAdminPath;
@@ -230,16 +192,15 @@ export default function App() {
       <GlobalTooltip />
       
       {/* Header is global */}
-      {!isAdminPath && !currentPath.startsWith("/super-admin") && !currentPath.startsWith("/workspace") && !currentPath.match(/^\/[^\/]+\/(admission|test|placement|results)/) && !currentPath.startsWith("/login") && !currentPath.startsWith("/register") && !currentPath.startsWith("/dashboard") && !currentPath.startsWith("/decision") && !currentPath.startsWith("/sandbox") && !currentPath.startsWith("/form/") && !currentPath.startsWith("/track/") && !currentPath.startsWith("/j/") && !isExamPath && !currentPath.startsWith("/show/") && !currentPath.startsWith("/a/") && (
+      {!currentPath.startsWith("/super-admin") && !currentPath.startsWith("/workspace") && !currentPath.match(/^\/[^\/]+\/(admission|test|placement|results)/) && !currentPath.startsWith("/login") && !currentPath.startsWith("/register") && !currentPath.startsWith("/dashboard") && !currentPath.startsWith("/decision") && !currentPath.startsWith("/sandbox") && !currentPath.startsWith("/form/") && !currentPath.startsWith("/track/") && !currentPath.startsWith("/j/") && !isExamPath && !currentPath.startsWith("/show/") && !currentPath.startsWith("/a/") && (
         <Header 
           lang={lang} 
           setLang={setLang} 
-          onNavigate={navigate}
         />
       )}
 
       {/* Floating Language Switcher for Admission Portal Pages */}
-      {(!isAdminPath && (currentPath.match(/^\/[^\/]+\/(admission|test|placement|results)/) || currentPath.startsWith("/login") || currentPath.startsWith("/register") || currentPath.startsWith("/dashboard") || currentPath.startsWith("/decision"))) && (
+      {((currentPath.match(/^\/[^\/]+\/(admission|test|placement|results)/) || currentPath.startsWith("/login") || currentPath.startsWith("/register") || currentPath.startsWith("/dashboard") || currentPath.startsWith("/decision"))) && (
         <div className="absolute top-4 right-4 md:top-8 md:right-8 z-50">
           <button 
             onClick={() => setLang(lang === "ru" ? "en" : lang === "en" ? "kg" : "ru")}
@@ -254,22 +215,8 @@ export default function App() {
       <main className="flex-grow">
         <Suspense fallback={<div className="min-h-dvh flex flex-col items-center justify-center bg-slate-50"><Loader2 className="w-10 h-10 animate-spin text-slate-400 mb-4" /><div className="text-slate-500 text-sm font-medium uppercase tracking-widest">Загрузка…</div></div>}>
         <Routes>
-          <Route path="/admin" element={
-            <div className="bg-[#EDE9FE] min-h-[75vh]">
-              <AdminCMS lang={lang} onDataChange={forceRefetch} />
-            </div>
-          } />
-          
-          <Route path="/tickets" element={
-            <motion.div 
-              initial={{ opacity: 0, y: 40 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.6, ease: "easeOut" }}
-              className="pt-20 pb-32"
-            >
-              <TicketsPanel tickets={data.tickets} lang={lang} />
-            </motion.div>
-          } />
+          <Route path="/admin" element={<Navigate to="/workspace" replace />} />
+          <Route path="/tickets" element={<ToMainSite hash="#ticket" />} />
 
           {/* Admission Portal Routes */}
           <Route path="/:orgSlug/admission" element={<Landing lang={lang} />} />
@@ -349,6 +296,9 @@ export default function App() {
             <Route path=":orgId/journals" element={<RequirePermission navKey="journals"><GracefulErrorBoundary fallbackTitle="Ошибка Журналов"><JournalsListPage /></GracefulErrorBoundary></RequirePermission>} />
             {/* «Поступающие» живут во вкладке «Психолог» раздела «Экзамены»; старый адрес ведёт туда. */}
             <Route path=":orgId/admissions" element={<RequirePermission navKey="admissions"><GracefulErrorBoundary fallbackTitle="Ошибка Приёма"><AdmissionsScreen /></GracefulErrorBoundary></RequirePermission>} />
+            <Route path=":orgId/event-site" element={<RequirePermission navKey="eventSite"><GracefulErrorBoundary fallbackTitle="Ошибка сайта мероприятия"><Suspense fallback={null}><EventSitePage /></Suspense></GracefulErrorBoundary></RequirePermission>} />
+            <Route path=":orgId/requests" element={<RequirePermission navKey="siteRequests"><GracefulErrorBoundary fallbackTitle="Ошибка обращений"><Suspense fallback={null}><RequestsPage /></Suspense></GracefulErrorBoundary></RequirePermission>} />
+            <Route path=":orgId/broadcasts" element={<RequirePermission navKey="broadcasts"><GracefulErrorBoundary fallbackTitle="Ошибка рассылок"><Suspense fallback={null}><BroadcastsPage /></Suspense></GracefulErrorBoundary></RequirePermission>} />
             <Route path=":orgId/presentations" element={<RequirePermission navKey="presentations"><GracefulErrorBoundary fallbackTitle="Ошибка Презентаций"><Suspense fallback={null}><PresentationsPage /></Suspense></GracefulErrorBoundary></RequirePermission>} />
             <Route path=":orgId/files" element={<RequirePermission navKey="schoolDocs"><GracefulErrorBoundary fallbackTitle="Ошибка Документов школы"><Suspense fallback={null}><SchoolDocsPage /></Suspense></GracefulErrorBoundary></RequirePermission>} />
             <Route path=":orgId/journals/:journalId" element={<RequirePermission navKey="journals"><GracefulErrorBoundary fallbackTitle="Ошибка Журнала"><JournalPage /></GracefulErrorBoundary></RequirePermission>} />
@@ -386,111 +336,20 @@ export default function App() {
             <Route path=":orgId/edu/payroll" element={<RequirePermission navKey="payroll"><GracefulErrorBoundary fallbackTitle="Ошибка Зарплат"><TeacherPayroll /></GracefulErrorBoundary></RequirePermission>} />
           </Route>
 
-          {/* Main Forum Route */}
-          <Route path="/" element={
-            <div className="space-y-0 pb-10 relative">
-              <GlobalWatermarks />
-              
-              <Hero lang={lang} settings={data.settings} onNavigate={navigate} />
-
-              {/* KEY METRICS BENTO GRID */}
-              <motion.section 
-                initial={{ opacity: 0, y: 40 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, margin: "-100px" }}
-                transition={{ duration: 0.6, ease: "easeOut" }}
-                className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 relative z-20"
-              >
-                <MetricsCarousel lang={lang} metrics={data.metrics} />
-              </motion.section>
-
-              {/* GLOBE & SPEAKERS SECTION */}
-              <GlobeSplitSection speakers={data.speakers} universities={data.universities} />
-   
-              {/* TIMELINE SECTION */}
-              <motion.section 
-                initial={{ opacity: 0, y: 40 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, margin: "-100px" }}
-                transition={{ duration: 0.6, ease: "easeOut" }}
-                className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8" id="schedule"
-              >
-                <SchedulePanel program={data.program} speakers={data.speakers} universities={data.universities} lang={lang} />
-              </motion.section>
-   
-              {/* PARTNERS SECTION */}
-              <motion.section 
-                initial={{ opacity: 0, y: 40 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, margin: "-100px" }}
-                transition={{ duration: 0.6, ease: "easeOut" }}
-                className="py-8 md:py-10 border-y border-[#E9D5FF]/50" id="partners"
-              >
-                <PartnersPanel partners={data.partners} lang={lang} />
-              </motion.section>
-
-              {/* NEWSLETTER */}
-              <motion.section 
-                initial={{ opacity: 0, y: 40 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, margin: "-100px" }}
-                transition={{ duration: 0.6, ease: "easeOut" }}
-                className="py-12 md:py-16"
-              >
-                <Newsletter lang={lang} />
-              </motion.section>
-
-              {/* FAQ */}
-              <FAQSection lang={lang} />
-            </div>
-          } />
+          <Route path="/" element={<ToMainSite />} />
         </Routes>
         </Suspense>
       </main>
  
-      {/* Подвал сайта форума — только на страницах самого форума. Раньше он
-          был везде, кроме кабинета: на сканере билетов, входе, страницах
-          заявок, билетов и подписей организаций с чужим брендом. */}
+      {/* Подвал сайта форума — только на документах форума: у страниц организаций свой бренд. */}
       {FORUM_FOOTER_PATHS.has(currentPath) && (
-        <footer className="border-t border-[#E9D5FF]/80 py-12">
-          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            
-            <div className="flex flex-col sm:flex-row items-center justify-between border-b border-slate-100 pb-8 gap-4">
-              <div className="flex flex-col items-center sm:items-start text-center sm:text-left">
-                <span className="block text-xl font-bold text-slate-900 tracking-tight">
-                  LEAD+ <span className="text-[#9F7AEA]">Forum</span>
-                </span>
-                <span className="block text-sm text-slate-500 mt-1">
-                  Кыргызстан, Бишкек, Технопарк
-                </span>
-              </div>
-   
-              <div className="flex flex-wrap items-center justify-center gap-6 text-sm text-slate-600 font-medium">
-                <a href={`tel:${data.settings.contactPhone}`} className="hover:text-[#9F7AEA] flex items-center space-x-2 transition">
-                  <Phone className="h-4 w-4 text-slate-400" />
-                  <span>{data.settings.contactPhone}</span>
-                </a>
-                <span className="hidden sm:inline text-slate-300">|</span>
-                <a href="https://www.instagram.com/youthleadnetwork?utm_source=ig_web_button_share_sheet&igsh=ZDNlZDc0MzIxNw==" target="_blank" rel="noopener noreferrer" className="hover:text-[#9F7AEA] font-bold">
-                  Instagram
-                </a>
-              </div>
+        <footer className="border-t border-[#E9D5FF]/80 py-8">
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-slate-600">
+            <a href="/" className="font-bold text-slate-900">Study Free Forum</a>
+            <div className="flex flex-wrap items-center justify-center gap-6">
+              <Link to="/privacy" className="hover:underline">{lang === "ru" ? "Политика конфиденциальности" : lang === "kg" ? "Купуялык саясаты" : "Privacy Policy"}</Link>
+              <Link to="/terms" className="hover:underline">{lang === "ru" ? "Пользовательское соглашение" : lang === "kg" ? "Колдонуучу келишими" : "Terms of Use"}</Link>
             </div>
-   
-            <div className="flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 mt-8 gap-4">
-              <p>
-                © {new Date().getFullYear()} {lang === "ru" ? "Главное Образовательное Событие Года." : lang === "kg" ? "Жылдын башкы билим берүү окуясы." : "The Main Educational Event of the Year."} All Rights Reserved.
-              </p>
-              <div className="flex gap-4">
-                <Link to="/privacy" className="hover:text-[#9F7AEA] hover:underline transition">
-                  {lang === "ru" ? "Политика конфиденциальности" : lang === "kg" ? "Купуялык саясаты" : "Privacy Policy"}
-                </Link>
-                <Link to="/terms" className="hover:text-[#9F7AEA] hover:underline transition">
-                  {lang === "ru" ? "Пользовательское соглашение" : lang === "kg" ? "Колдонуучу келишими" : "Terms of Use"}
-                </Link>
-              </div>
-            </div>
-   
           </div>
         </footer>
       )}

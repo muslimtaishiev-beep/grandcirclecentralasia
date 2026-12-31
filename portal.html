@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+                <meta name="mailru-domain" content="ljPeSvCAu3JHqtBx" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="manifest" href="/manifest.json" />
+    <title>Study Free Forum</title>
+    <meta name="google-site-verification" content="zF7OCObk7-A9GhLNHnWIvrG3m9L6Qnb3NJ2c0fjuoXM" />
+    <meta name="description" content="Кабинет и формы организаций на studyfreeforum.com" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Study Free Forum" />
+    <meta property="og:site_name" content="Study Free Forum" />
+    <meta property="og:locale" content="ru_RU" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@400..700&display=swap" rel="stylesheet">
+  </head>
+  <body>
+    <div id="root">
+      <style>
+        .initial-loader {
+          position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+          display: flex; flex-direction: column; align-items: center; justify-content: center;
+          background: #f8fafc; font-family: system-ui, -apple-system, sans-serif;
+          z-index: 99999;
+        }
+        .initial-loader-spinner {
+          width: 40px; height: 40px; border: 3px solid #cbd5e1;
+          border-top-color: #0f172a; border-radius: 50%;
+          animation: spin 1s linear infinite; margin-bottom: 1rem;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+      </style>
+      <div class="initial-loader">
+        <div class="initial-loader-spinner"></div>
+        <div style="color: #64748b; font-size: 14px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.1em;">Загрузка…</div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
